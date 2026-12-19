@@ -210,7 +210,7 @@ If you change hostnames, remember to add the new `https://<host>/callback` to yo
 
 ### Host/tenant guard for sandbox copies (optional)
 
-An Acumatica SaaS sandbox is a copy of your whole live site. It keeps the live tenant's **name** (usually `Production`), its Connected Applications (same client ids and secrets) and its users; only the host name differs. A second deployment pointed at a sandbox can therefore look exactly like production except for `ACUMATICA_URL`, and one wrong host would send it to live data. The guard makes that mistake fail closed. It is **off unless you set `ACUMATICA_PRODUCTION_HOST`**, so existing deployments behave exactly as before.
+An Acumatica SaaS sandbox is a copy of your whole live site. It keeps the live tenant's **name** (usually `Production`), its Connected Applications (same client ids and secrets) and its users; only the host name differs. A second deployment pointed at a sandbox can therefore look exactly like production except for `ACUMATICA_URL`, and one wrong host would send it to live data. The guard makes that mistake fail closed. It is **off unless you set `ACUMATICA_PRODUCTION_HOST`**, so existing deployments behave exactly as before. A guard variable that is present but blank is refused rather than read as "off".
 
 | Variable | Meaning |
 |---|---|
@@ -223,9 +223,10 @@ With the guard on:
 
 - **Production deployment:** the host of `ACUMATICA_URL` must be `ACUMATICA_PRODUCTION_HOST`.
 - **Sandbox deployment:** the host of `ACUMATICA_URL` must never be `ACUMATICA_PRODUCTION_HOST`, whatever the tenant. A tenant with the production tenant's name (case-insensitive) is allowed only on a host listed in `ACUMATICA_SANDBOX_HOSTS`; other tenants (for example a `TEST…` tenant) are allowed on any other host.
-- Hosts are compared exactly: case and one trailing dot are ignored, and so is the port (a different port on the live host is still the live host). There are no wildcards and no subdomain matching. Names are compared, not DNS answers, so IP addresses are refused; another name or alias for the live site would not be recognised — don't create one.
-- `ACUMATICA_URL` must be an `https` URL with a host name, no `user@` part, query or fragment; `ACUMATICA_TENANT` must be a plain name. If `ACUMATICA_CLIENT_ID` ends in `@<tenant>`, that tenant must be `ACUMATICA_TENANT` (the login lands in the client id's tenant); a sandbox deployment's client id must end in one.
-- Setting any guard variable without `ACUMATICA_PRODUCTION_HOST`, a sandbox list that names the production host, or a list entry that is not a bare host name is refused.
+- Hosts are compared exactly: case and one trailing dot are ignored, and so is the port (a different port on the live host is still the live host). There are no wildcards and no subdomain matching. A host with an empty or malformed label (such as a second trailing dot) is refused. Names are compared, not DNS answers, so IP addresses are refused; another name or alias for the live site would not be recognised — don't create one.
+- `ACUMATICA_URL` must be an `https` URL with a host name, no `user@` part, query or fragment; `ACUMATICA_TENANT` must be a plain name (known limit: a tenant name containing a space can't be used while the guard is on). If `ACUMATICA_CLIENT_ID` ends in `@<tenant>`, that tenant must be `ACUMATICA_TENANT` (the login lands in the client id's tenant); a sandbox deployment's client id must end in one.
+- Redirects from Acumatica are followed only to the same host and port as `ACUMATICA_URL`.
+- Setting any guard variable without `ACUMATICA_PRODUCTION_HOST`, a guard variable that is present but blank, a sandbox list that names the production host, or a list entry that is not a bare host name is refused.
 
 Every request to Acumatica (the login redirect, the token exchange and refresh, user info, the access check, REST and OData calls, and the preflight probes) is checked against these rules and against the host of `ACUMATICA_URL`. A refused configuration makes no request: logins return a 503 page, tool calls return an error, and the preflight page (`/docs/admin/preflight`) shows a failed **Acumatica host/tenant guard** row with the rule that failed.
 

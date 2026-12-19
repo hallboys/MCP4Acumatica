@@ -111,6 +111,12 @@ export async function refreshAcumaticaToken(
     if (response.status >= 500 || response.status === 429) {
       return { status: "transient", detail: `IdentityServer ${response.status}` };
     }
+    // A redirect is not a verdict on the refresh token. With the host/tenant
+    // guard on, acumaticaFetch returns a POST's redirect unfollowed; treating
+    // it as `reauth` would revoke every grant the user has.
+    if (response.status >= 300 && response.status <= 399) {
+      return { status: "transient", detail: `IdentityServer redirect ${response.status}` };
+    }
     return { status: "reauth" };
   }
 

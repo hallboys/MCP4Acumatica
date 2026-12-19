@@ -11,10 +11,11 @@
  * copied `Production` tenant is only safe if it provably cannot reach the
  * live host. The URL's host can tell them apart, so the guard checks it.
  *
- * Opt-in and backward compatible: with none of the guard variables set the
- * guard is off and ACUMATICA_URL / ACUMATICA_TENANT are used as given, as
+ * Opt-in and backward compatible: with none of the guard variables present
+ * the guard is off and ACUMATICA_URL / ACUMATICA_TENANT are used as given, as
  * before. Setting ACUMATICA_PRODUCTION_HOST turns it on; setting any other
- * guard variable without it is refused as a misconfiguration.
+ * guard variable without it, or any guard variable to a blank value, is
+ * refused as a misconfiguration.
  *
  * When on:
  *  - production deployment (ACUMATICA_ENVIRONMENT `production`, unset, or
@@ -123,6 +124,10 @@ function isSet(v: string | undefined): boolean {
   return typeof v === "string" && v.trim() !== "";
 }
 
+function isBareHost(host: string): boolean {
+  return host.length > 0 && host.length <= 253 && BARE_HOST.test(host) && !IPV4.test(host);
+}
+
 function stripTrailingDot(host: string): string {
   return host.endsWith(".") ? host.slice(0, -1) : host;
 }
@@ -134,7 +139,7 @@ function stripTrailingDot(host: string): string {
  */
 export function normalizeHostName(raw: string, varName: string): string {
   const host = stripTrailingDot(raw.trim().toLowerCase());
-  if (!host || host.length > 253 || !BARE_HOST.test(host) || IPV4.test(host)) {
+  if (!isBareHost(host)) {
     throw new AcumaticaTargetError(
       `${varName} takes bare host names (for example "example.acumatica.com"), with no scheme, port, path, wildcard or IP address.`
     );
@@ -196,6 +201,12 @@ export function guardedUrlHost(raw: string, what: string): string {
   if (IPV4.test(host) || host.startsWith("[")) {
     throw new AcumaticaTargetError(`${what} must use a host name, not an IP address.`);
   }
+  // Every label must be non-empty and valid once the one trailing dot is
+  // gone: `live.example.com..` (or `%2e%2e`) would otherwise compare unequal
+  // to the production host while still naming it.
+  if (!isBareHost(host)) {
+    throw new AcumaticaTargetError(`${what} has an invalid host name (empty or malformed label).`);
+  }
   return host;
 }
 
@@ -209,7 +220,19 @@ const UNSAFE_TENANT = /[/\\?#%@:\s\u0000-\u001f\u007f]/;
  * otherwise returns the checked host or throws `AcumaticaTargetError`.
  */
 export function checkAcumaticaTarget(env: AcumaticaTargetEnv): AcumaticaTargetCheck {
-  if (!GUARD_VARS.some((name) => isSet(env[name]))) return { guarded: false };
+  if (GUARD_VARS.every((name) => env[name] === undefined)) return { guarded: false };
+
+  // A guard variable that is present but blank is a mistake (an emptied
+  // dashboard value, a botched substitution), not a way to turn it off: an
+  // empty ACUMATICA_PRODUCTION_HOST must not silently disable the guard.
+  for (const name of GUARD_VARS) {
+    const value = env[name];
+    if (value !== undefined && !isSet(value)) {
+      throw new AcumaticaTargetError(
+        `${name} is set but empty. Give it a value, or remove it (remove all four guard variables to turn the guard off).`
+      );
+    }
+  }
 
   if (!isSet(env.ACUMATICA_PRODUCTION_HOST)) {
     throw new AcumaticaTargetError(
@@ -291,12 +314,8 @@ export function assertAcumaticaRequestUrl(env: AcumaticaTargetEnv, requestUrl: s
   } catch {
     throw new AcumaticaTargetError("refused a request URL that is not an absolute URL.");
   }
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    stripTrailingDot(url.hostname.toLowerCase()) !== check.host
-  ) {
+  const host = stripTrailingDot(url.hostname.toLowerCase());
+  if (url.protocol !== "https:" || url.username || url.password || !isBareHost(host) || host !== check.host) {
     throw new AcumaticaTargetError("refused a request to a host other than ACUMATICA_URL's.");
   }
   return check;
@@ -306,9 +325,10 @@ const MAX_REDIRECTS = 5;
 
 /**
  * `fetch()` for Acumatica URLs. Checks the guard and the request URL first.
- * With the guard on, redirects are not followed blindly: a same-host redirect
- * of a GET/HEAD is followed (up to 5), a redirect to any other host is
- * refused, and any other redirect is returned to the caller as is. A caller's
+ * With the guard on, redirects are not followed blindly: a redirect of a
+ * GET/HEAD to the same host and ACUMATICA_URL's port is followed (up to 5), a
+ * redirect to any other host or port is refused, and any other redirect is
+ * returned to the caller as is. A caller's
  * own `redirect: "manual"` or `"error"` is honoured unchanged.
  * With the guard off this is plain `fetch()`, as before.
  */
@@ -325,6 +345,8 @@ export async function acumaticaFetch(
   }
 
   const method = (init.method ?? "GET").toUpperCase();
+  // Strict origin for followed redirects: same host AND ACUMATICA_URL's port.
+  const pinnedPort = new URL((env.ACUMATICA_URL ?? "").trim()).port;
   let url = requestUrl;
   for (let hop = 0; ; hop++) {
     const response = await fetch(url, { ...init, redirect: "manual" });
@@ -337,8 +359,16 @@ export async function acumaticaFetch(
     } catch {
       return response;
     }
-    // Throws when the redirect leaves the checked host.
-    assertAcumaticaRequestUrl(env, next);
+    try {
+      // Throws when the redirect leaves the checked host.
+      assertAcumaticaRequestUrl(env, next);
+      if (new URL(next).port !== pinnedPort) {
+        throw new AcumaticaTargetError("refused a redirect to a port other than ACUMATICA_URL's.");
+      }
+    } catch (e) {
+      await response.body?.cancel();
+      throw e;
+    }
     if ((method !== "GET" && method !== "HEAD") || hop >= MAX_REDIRECTS) return response;
     await response.body?.cancel();
     url = next;

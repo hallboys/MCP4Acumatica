@@ -63,11 +63,27 @@ test("guard off: no guard variable set → values used as given, nothing checked
     // Things the guard would refuse when on are not looked at when off.
     { ACUMATICA_URL: "http://onprem.local:8080/AcumaticaERP", ACUMATICA_TENANT: "Production" },
     { ACUMATICA_URL: "", ACUMATICA_TENANT: "" },
-    { ACUMATICA_URL: `https://${LIVE}`, ACUMATICA_TENANT: "Production", ACUMATICA_PRODUCTION_HOST: "  " },
+    // Absent (undefined) guard variables, as pickAcumaticaTargetEnv() copies them.
+    pickAcumaticaTargetEnv({ ACUMATICA_URL: `https://${LIVE}`, ACUMATICA_TENANT: "Production" }),
   ]) {
     assert.deepEqual(checkAcumaticaTarget(env), { guarded: false });
     assert.deepEqual(assertAcumaticaRequestUrl(env, "https://anywhere.example.org/x"), { guarded: false });
   }
+});
+
+test("a guard variable that is present but blank is refused, never read as 'off'", () => {
+  const base = { ACUMATICA_URL: `https://${LIVE}`, ACUMATICA_TENANT: "Production" };
+  for (const name of ["ACUMATICA_PRODUCTION_HOST", "ACUMATICA_ENVIRONMENT", "ACUMATICA_SANDBOX_HOSTS", "ACUMATICA_PRODUCTION_TENANT"]) {
+    for (const blank of ["", "  ", "\t"]) {
+      refused({ ...base, [name]: blank }, new RegExp(`${name} is set but empty`));
+      // Also alongside an otherwise valid guarded config.
+      refused({ ...PROD, [name]: blank }, new RegExp(`${name} is set but empty`));
+    }
+  }
+  // The preflight row shows it.
+  const row = checkTargetGuard({ ...base, ACUMATICA_PRODUCTION_HOST: " " });
+  assert.equal(row.status, "fail");
+  assert.match(row.detail, /ACUMATICA_PRODUCTION_HOST is set but empty/);
 });
 
 test("guard variables without ACUMATICA_PRODUCTION_HOST are refused, not ignored", () => {
@@ -94,7 +110,7 @@ test("production on the production host passes", () => {
 });
 
 test("unset or unrecognised ACUMATICA_ENVIRONMENT means production (strictest)", () => {
-  for (const value of [undefined, "", "Production", "prod", "prodution", "staging"]) {
+  for (const value of [undefined, "Production", "prod", "prodution", "staging"]) {
     const env = { ...PROD, ACUMATICA_ENVIRONMENT: value };
     assert.equal(host(env), LIVE, `ACUMATICA_ENVIRONMENT=${value}`);
     refused({ ...env, ACUMATICA_URL: `https://${SANDBOX}` }, /production deployment/);
@@ -163,7 +179,8 @@ test("lookalike and subdomain hosts are not the sandbox host", () => {
     `x.${SANDBOX}`,
     `${SANDBOX}.attacker.example`,
     `${SANDBOX.replace(".example.com", "")}-2.example.com`,
-    `xn--live-sandbox-.example.com`,
+    `live-sandbox1.example.com`,
+    `live-sandbox.example.co`,
   ]) {
     refused({ ...SBX, ACUMATICA_URL: `https://${h}` }, /only on a host listed/);
   }
@@ -189,6 +206,28 @@ test("case, a trailing dot, a port and surrounding spaces do not disguise the pr
       { ...SBX, ACUMATICA_URL: url, ACUMATICA_TENANT: "TEST1", ACUMATICA_CLIENT_ID: "x@TEST1" },
       /must never use the production host/
     );
+  }
+});
+
+test("empty or malformed labels are refused (a second trailing dot is not a different host)", () => {
+  for (const url of [
+    `https://${LIVE}..`,
+    `https://${LIVE}..:8443/`,
+    `https://${LIVE}%2e%2e`,
+    `https://${LIVE}%2E%2E/x`,
+    `https://live..example.com`,
+    `https://.${LIVE}`,
+    `https://live-.example.com`,
+  ]) {
+    refused(
+      { ...SBX, ACUMATICA_URL: url, ACUMATICA_TENANT: "TEST1", ACUMATICA_CLIENT_ID: "x@TEST1" },
+      /invalid host name/
+    );
+    refused({ ...PROD, ACUMATICA_URL: url }, /invalid host name/);
+  }
+  // The same holds for every request URL, not just ACUMATICA_URL.
+  for (const url of [`https://${SANDBOX}../x`, `https://${SANDBOX}%2e%2e/x`]) {
+    assert.throws(() => assertAcumaticaRequestUrl(SBX, url), AcumaticaTargetError, url);
   }
 });
 
@@ -383,6 +422,57 @@ test("acumaticaFetch: same-host redirects are followed, cross-host redirects ref
   }
 });
 
+test("acumaticaFetch: a followed redirect keeps ACUMATICA_URL's port (strict origin)", async () => {
+  for (const [base, location] of [
+    [`https://${SANDBOX}`, `https://${SANDBOX}:8443/Main`],
+    [`https://${SANDBOX}:8443`, `https://${SANDBOX}/Main`],
+    [`https://${SANDBOX}:8443`, `https://${SANDBOX}:9443/Main`],
+  ]) {
+    await withFetch(
+      () => redirect(location),
+      async (calls) => {
+        await assert.rejects(
+          acumaticaFetch({ ...SBX, ACUMATICA_URL: base }, `${base}/`),
+          (e: unknown) => e instanceof AcumaticaTargetError && /port other than/.test(e.message),
+          location
+        );
+        assert.equal(calls.length, 1);
+      }
+    );
+  }
+  // Same port (explicit default port normalises away) is followed.
+  await withFetch(
+    (_c, n) => (n === 1 ? redirect(`https://${SANDBOX}:443/Main`) : new Response("ok")),
+    async (calls) => {
+      const res = await acumaticaFetch(SBX, `https://${SANDBOX}/`);
+      assert.equal(res.status, 200);
+      assert.equal(calls.length, 2);
+    }
+  );
+  await withFetch(
+    (_c, n) => (n === 1 ? redirect(`/Main`) : new Response("ok")),
+    async (calls) => {
+      const env = { ...SBX, ACUMATICA_URL: `https://${SANDBOX}:8443` };
+      await acumaticaFetch(env, `https://${SANDBOX}:8443/`);
+      assert.deepEqual(calls.map((c) => c.url), [`https://${SANDBOX}:8443/`, `https://${SANDBOX}:8443/Main`]);
+    }
+  );
+});
+
+test("acumaticaFetch: a refused redirect's body is cancelled before the error", async () => {
+  let cancelled = false;
+  await withFetch(
+    () => {
+      const body = new ReadableStream({ cancel() { cancelled = true; } });
+      return new Response(body, { status: 302, headers: { Location: `https://${LIVE}/` } });
+    },
+    async () => {
+      await assert.rejects(acumaticaFetch(SBX, `https://${SANDBOX}/`), AcumaticaTargetError);
+      assert.equal(cancelled, true);
+    }
+  );
+});
+
 test("acumaticaFetch: a POST redirect is returned, not replayed; redirect loops stop", async () => {
   await withFetch(
     () => redirect(`https://${SANDBOX}/elsewhere`, 307),
@@ -504,6 +594,27 @@ test("token refresh: an allowed configuration posts to the checked host's token 
       const outcome = await refreshAcumaticaToken({ target: SBX, clientId: "x@Production", clientSecret: "s" }, "rt", "u");
       assert.equal(outcome.status, "ok");
       assert.deepEqual(calls.map((c) => c.url), [`https://${SANDBOX}/identity/connect/token`]);
+    }
+  );
+});
+
+test("token refresh: a redirect (returned unfollowed for a guarded POST) is transient, never reauth", async () => {
+  for (const status of [301, 302, 303, 307, 308]) {
+    await withFetch(
+      () => redirect(`https://${SANDBOX}/identity/connect/token2`, status),
+      async (calls) => {
+        const outcome = await refreshAcumaticaToken({ target: SBX, clientId: "x@Production", clientSecret: "s" }, "rt", "u");
+        assert.equal(outcome.status, "transient", String(status));
+        assert.equal(calls.length, 1);
+      }
+    );
+  }
+  // A real 4xx still means the refresh token is dead.
+  await withFetch(
+    () => Response.json({ error: "invalid_grant" }, { status: 400 }),
+    async () => {
+      const outcome = await refreshAcumaticaToken({ target: SBX, clientId: "x@Production", clientSecret: "s" }, "rt", "u");
+      assert.equal(outcome.status, "reauth");
     }
   );
 });

@@ -9,6 +9,7 @@ import { encryptString, parseCookies } from "../lib/crypto";
 import { interpretTokenError } from "../lib/preflight";
 import {
   acumaticaFetch,
+  AcumaticaTargetError,
   assertAcumaticaRequestUrl,
   checkAcumaticaTarget,
   type AcumaticaTargetEnv,
@@ -238,21 +239,29 @@ app.get("/callback", async (c) => {
 
   // Exchange Acumatica code for tokens
   const origin = new URL(c.req.url).origin;
-  const tokenResponse = await acumaticaFetch(
-    c.env,
-    `${c.env.ACUMATICA_URL}/identity/connect/token`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        client_id: c.env.ACUMATICA_CLIENT_ID,
-        client_secret: c.env.ACUMATICA_CLIENT_SECRET,
-        redirect_uri: `${origin}/callback`,
-      }),
-    }
-  );
+  let tokenResponse: Response;
+  try {
+    tokenResponse = await acumaticaFetch(
+      c.env,
+      `${c.env.ACUMATICA_URL}/identity/connect/token`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          client_id: c.env.ACUMATICA_CLIENT_ID,
+          client_secret: c.env.ACUMATICA_CLIENT_SECRET,
+          redirect_uri: `${origin}/callback`,
+        }),
+      }
+    );
+  } catch (err) {
+    // Same 503 as the other refusals, not a bare 500. Anything else (a
+    // network failure) is rethrown and handled as before.
+    if (err instanceof AcumaticaTargetError) return guardRefusal("/callback", err);
+    throw err;
+  }
 
   if (!tokenResponse.ok) {
     // Do NOT log or echo the full response body — some IdentityServer
