@@ -5,6 +5,19 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.57.0] - Unreleased
+### Added
+- **Host/tenant guard for Acumatica sandbox copies (opt-in).** An Acumatica SaaS sandbox is a copy of the whole live site: it keeps the live tenant's name (usually `Production`), its Connected Application client ids and its users, and only the host differs. Four new optional settings let a deployment prove which site it may talk to: `ACUMATICA_PRODUCTION_HOST` (the live site's host; setting it turns the guard on), `ACUMATICA_ENVIRONMENT` (`production`, the default, or `sandbox`/`non-production`), `ACUMATICA_SANDBOX_HOSTS` (comma-separated exact hosts of sandbox copies) and `ACUMATICA_PRODUCTION_TENANT` (default `Production`). With the guard on, a production deployment must use the production host; a sandbox deployment must never use it, whatever the tenant, and may use the production tenant's name only on a listed sandbox host. Hosts are matched exactly (case, one trailing dot and the port ignored; no wildcards or subdomains). `ACUMATICA_URL` must be https with a host name (not an IP address) and no `user@` part, query or fragment; a client id's `@tenant` must match `ACUMATICA_TENANT`, and a sandbox deployment's client id must have one. Misconfiguration — a guard setting without `ACUMATICA_PRODUCTION_HOST`, a guard setting that is present but blank, a sandbox list naming the production host, a malformed host (including an empty label such as a second trailing dot) — is refused. Known limit: a tenant name containing a space can't be used while the guard is on.
+- **Every outbound Acumatica request is checked** — the login redirect to the authorize endpoint, the token exchange and refresh, OIDC user info, the `UserSecurityInfo` fallback, the canary-GI access check, every REST and OData call, and the preflight probes — both against the rules and against the host of `ACUMATICA_URL` (new `acumaticaFetch()` in `src/lib/acumatica-target.ts`). With the guard on, only redirects to the same host and port are followed; a redirect on a token refresh is treated as transient. A refused configuration makes no request: logins get a 503 page, tool calls an error that names the rule (never the hosts), and a token refresh is reported as transient so users' grants are not revoked.
+- **Preflight row "Acumatica host/tenant guard"** shows whether the guard is on and which rule failed; when it fails, the network probes and the authenticated checks are skipped.
+
+### Compatibility
+- With none of the new settings set, behaviour is unchanged. To turn the guard on for an existing production deployment, add `ACUMATICA_ENVIRONMENT=production` and `ACUMATICA_PRODUCTION_HOST=<the host of ACUMATICA_URL>`; check first that `ACUMATICA_CLIENT_ID`'s `@tenant` suffix, if it has one, is `ACUMATICA_TENANT`, then run the preflight. The tracked `wrangler.jsonc` template is unchanged.
+- For self-hosted adapters: `AppEnv` gained the four optional settings, and `refreshAcumaticaToken()` now takes `{ target, clientId, clientSecret }` (`target` = `pickAcumaticaTargetEnv(env)`) instead of `{ url, clientId, clientSecret }`.
+
+### Documentation
+- `README.md` (new "Host/tenant guard for sandbox copies" section and a Security entry), `SECURITY.md` (scope), `CLAUDE.md`, `docs/self-hosting-guide.md`, `docs/upgrading-acumatica.md`.
+
 ## [0.56.1] - 2026-11-03
 ### Documentation
 - Corrected the reason GI values are trimmed: an equality `$filter` still matches a space-padded key (SQL ignores trailing pad, seen on 25R2 and 26R2); the padding breaks comparisons made outside Acumatica and wastes context. Trimming itself is unchanged (`CLAUDE.md`, `docs/generic-inquiries.md`, the `gi-rows.ts` comment).

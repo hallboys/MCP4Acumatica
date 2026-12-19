@@ -27,6 +27,10 @@ In scope:
 
 - The Cloudflare Worker code in this repository
 - The OAuth flow against Acumatica
+- The host/tenant guard (`ACUMATICA_PRODUCTION_HOST` and related settings),
+  which is meant to stop a sandbox deployment from reaching the live
+  Acumatica site: any way to make a guarded deployment send a request to a
+  host other than its checked `ACUMATICA_URL` host is in scope
 - The admin console
 - Token storage, redaction, rate-limiting, and role-gate logic
 - The `setup.sh` and `install.sh` install paths

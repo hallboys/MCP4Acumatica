@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AppEnv } from "../types/acumatica";
+// Explicit `.ts` so this module stays loadable by `node --test` (see tsconfig.json).
+import { acumaticaFetch, type AcumaticaTargetEnv } from "../lib/acumatica-target.ts";
 
 /** Write-side TTL for the per-user token record (30 days). Shared so the
  *  callback seed, KV write-through, and DO storage all agree. */
@@ -24,9 +26,13 @@ export class ReauthRequiredError extends Error {
   }
 }
 
-/** Minimal connection config the refresh call needs. */
+/**
+ * Minimal connection config the refresh call needs. `target` carries
+ * ACUMATICA_URL plus the host/tenant guard's variables
+ * (`pickAcumaticaTargetEnv(env)`); the token URL is built from it and checked.
+ */
 export interface AcumaticaTokenConfig {
-  url: string;
+  target: AcumaticaTargetEnv;
   clientId: string;
   clientSecret: string;
 }
@@ -57,11 +63,11 @@ export async function refreshAcumaticaToken(
   refreshToken: string,
   acumaticaUsername: string
 ): Promise<RefreshOutcome> {
-  const tokenUrl = `${config.url}/identity/connect/token`;
+  const tokenUrl = `${config.target.ACUMATICA_URL ?? ""}/identity/connect/token`;
 
   let response: Response;
   try {
-    response = await fetch(tokenUrl, {
+    response = await acumaticaFetch(config.target, tokenUrl, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -72,7 +78,10 @@ export async function refreshAcumaticaToken(
       }),
     });
   } catch (e) {
-    // Network-level failure — transient by definition.
+    // Network-level failure — transient by definition. Also where an
+    // AcumaticaTargetError lands (the host/tenant guard refused the
+    // configuration, no request was made): transient, never `reauth`, since
+    // the user's grant is fine and only the deployment is misconfigured.
     return { status: "transient", detail: e instanceof Error ? e.message : "network error" };
   }
 
@@ -101,6 +110,12 @@ export async function refreshAcumaticaToken(
 
     if (response.status >= 500 || response.status === 429) {
       return { status: "transient", detail: `IdentityServer ${response.status}` };
+    }
+    // A redirect is not a verdict on the refresh token. With the host/tenant
+    // guard on, acumaticaFetch returns a POST's redirect unfollowed; treating
+    // it as `reauth` would revoke every grant the user has.
+    if (response.status >= 300 && response.status <= 399) {
+      return { status: "transient", detail: `IdentityServer redirect ${response.status}` };
     }
     return { status: "reauth" };
   }

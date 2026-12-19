@@ -6,7 +6,17 @@
  * error-code mapping used by `/callback` to render a targeted failure
  * page. Every check converts errors to `fail` results so callers can
  * render without try/catch.
+ *
+ * Every probe goes through the host/tenant guard (`acumaticaFetch`); when the
+ * guard refuses the configuration, `runPreflight` reports that and makes no
+ * Acumatica request at all.
  */
+
+import {
+  acumaticaFetch,
+  checkAcumaticaTarget,
+  type AcumaticaTargetEnv,
+} from "./acumatica-target.ts";
 
 export type PreflightStatus = "pass" | "fail" | "warn" | "skip";
 
@@ -27,6 +37,8 @@ export interface PreflightInput {
   adminSecret?: string;
   cookieEncryptionKey?: string;
   expectedCallbackUrl: string;
+  /** ACUMATICA_URL plus the guard's variables (`pickAcumaticaTargetEnv(env)`). */
+  target: AcumaticaTargetEnv;
 }
 
 const CHECK_TIMEOUT_MS = 5000;
@@ -59,22 +71,29 @@ export function checkSecretsPresent(input: PreflightInput): PreflightCheck[] {
   ];
 }
 
-async function safeFetch(url: string, init?: RequestInit): Promise<Response | { error: string }> {
+async function safeFetch(
+  target: AcumaticaTargetEnv,
+  url: string,
+  init?: RequestInit
+): Promise<Response | { error: string }> {
   try {
-    return await fetch(url, { ...init, signal: timeoutSignal(CHECK_TIMEOUT_MS) });
+    return await acumaticaFetch(target, url, { ...init, signal: timeoutSignal(CHECK_TIMEOUT_MS) });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return { error: msg };
   }
 }
 
-export async function checkReachable(url: string | undefined): Promise<PreflightCheck> {
+export async function checkReachable(
+  target: AcumaticaTargetEnv,
+  url: string | undefined
+): Promise<PreflightCheck> {
   const name = "Acumatica URL reachable";
   if (!url) {
     return { name, status: "skip", detail: "ACUMATICA_URL not set." };
   }
   // HEAD so we don't pull the marketing HTML.
-  const res = await safeFetch(url, { method: "HEAD", redirect: "manual" });
+  const res = await safeFetch(target, url, { method: "HEAD", redirect: "manual" });
   if ("error" in res) {
     return {
       name,
@@ -86,13 +105,16 @@ export async function checkReachable(url: string | undefined): Promise<Preflight
   return { name, status: "pass", detail: `HTTP ${res.status} (any HTTP response means DNS + TLS are OK).` };
 }
 
-export async function checkOidcDiscovery(url: string | undefined): Promise<PreflightCheck> {
+export async function checkOidcDiscovery(
+  target: AcumaticaTargetEnv,
+  url: string | undefined
+): Promise<PreflightCheck> {
   const name = "Acumatica OIDC discovery";
   if (!url) {
     return { name, status: "skip", detail: "ACUMATICA_URL not set." };
   }
   const discoveryUrl = `${url}/identity/.well-known/openid-configuration`;
-  const res = await safeFetch(discoveryUrl);
+  const res = await safeFetch(target, discoveryUrl);
   if ("error" in res) {
     return {
       name,
@@ -145,7 +167,7 @@ export async function checkClientCredentials(input: PreflightInput): Promise<Pre
     return { name, status: "skip", detail: "Client ID or secret not set." };
   }
   const tokenUrl = `${input.acumaticaUrl}/identity/connect/token`;
-  const res = await safeFetch(tokenUrl, {
+  const res = await safeFetch(input.target, tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -204,6 +226,7 @@ export async function checkClientCredentials(input: PreflightInput): Promise<Pre
  * bearer token.
  */
 export async function checkTenantPath(
+  target: AcumaticaTargetEnv,
   url: string | undefined,
   tenant: string | undefined
 ): Promise<PreflightCheck> {
@@ -212,7 +235,7 @@ export async function checkTenantPath(
     return { name, status: "skip", detail: "ACUMATICA_URL or ACUMATICA_TENANT not set." };
   }
   const probeUrl = `${url}/t/${encodeURIComponent(tenant)}/api/odata/gi/`;
-  const res = await safeFetch(probeUrl);
+  const res = await safeFetch(target, probeUrl);
   if ("error" in res) {
     return {
       name,
@@ -355,6 +378,7 @@ export function interpretEndpointAuthed(
  * whether or not it exists: the tenant, and the contract endpoint version.
  */
 export async function runAuthenticatedChecks(
+  target: AcumaticaTargetEnv,
   url: string,
   tenant: string,
   endpointVersion: string | undefined,
@@ -365,7 +389,12 @@ export async function runAuthenticatedChecks(
   const epName = endpointName || "Default";
   const results: AuthedCheckResult[] = [];
 
-  const tenantRes = await safeFetch(`${url}/t/${encodeURIComponent(tenant)}/api/odata/gi/`, { headers: auth });
+  const guard = checkTargetGuard(target);
+  if (guard.status === "fail") {
+    return [{ name: guard.name, status: "fail", headline: "Refused: no request was made.", detail: guard.detail }];
+  }
+
+  const tenantRes = await safeFetch(target, `${url}/t/${encodeURIComponent(tenant)}/api/odata/gi/`, { headers: auth });
   if ("error" in tenantRes) {
     results.push({
       name: "Tenant (authenticated)",
@@ -380,6 +409,7 @@ export async function runAuthenticatedChecks(
 
   if (endpointVersion) {
     const epRes = await safeFetch(
+      target,
       `${url}/entity/${encodeURIComponent(epName)}/${encodeURIComponent(endpointVersion)}`,
       { headers: auth }
     );
@@ -407,6 +437,7 @@ export async function runAuthenticatedChecks(
  * 401 = version path exists (auth required); 404 = wrong version or name.
  */
 export async function checkEndpointVersion(
+  target: AcumaticaTargetEnv,
   url: string | undefined,
   version: string | undefined,
   endpointName?: string
@@ -417,7 +448,7 @@ export async function checkEndpointVersion(
   }
   const epName = endpointName || "Default";
   const probeUrl = `${url}/entity/${encodeURIComponent(epName)}/${encodeURIComponent(version)}`;
-  const res = await safeFetch(probeUrl);
+  const res = await safeFetch(target, probeUrl);
   if ("error" in res) {
     return { name, status: "fail", detail: `Network error: ${res.error}` };
   }
@@ -455,19 +486,82 @@ export function checkCallbackUrl(expectedCallbackUrl: string): PreflightCheck {
   };
 }
 
+/**
+ * The host/tenant guard (`src/lib/acumatica-target.ts`) as a preflight row.
+ * Admin-only, so unlike the runtime error it names the checked host.
+ */
+export function checkTargetGuard(target: AcumaticaTargetEnv): PreflightCheck {
+  const name = "Acumatica host/tenant guard";
+  try {
+    const check = checkAcumaticaTarget(target);
+    if (!check.guarded) {
+      return {
+        name,
+        status: "skip",
+        detail:
+          "Off: ACUMATICA_PRODUCTION_HOST is not set, so ACUMATICA_URL and ACUMATICA_TENANT are used as given.",
+      };
+    }
+    const where =
+      check.environment === "production"
+        ? "the production host"
+        : check.onSandboxHost
+          ? "a listed sandbox host (ACUMATICA_SANDBOX_HOSTS)"
+          : "not the production host";
+    return {
+      name,
+      status: "pass",
+      detail: `On: ${check.environment} deployment. ACUMATICA_URL's host (${check.host}) is ${where}.`,
+    };
+  } catch (e) {
+    return {
+      name,
+      status: "fail",
+      detail: e instanceof Error ? e.message : String(e),
+      remediation:
+        "Fix ACUMATICA_URL / ACUMATICA_TENANT / ACUMATICA_CLIENT_ID or the guard variables (ACUMATICA_ENVIRONMENT, ACUMATICA_PRODUCTION_HOST, ACUMATICA_SANDBOX_HOSTS, ACUMATICA_PRODUCTION_TENANT) and redeploy. Until then this server makes no Acumatica request: logins and tool calls are refused.",
+    };
+  }
+}
+
 export async function runPreflight(input: PreflightInput): Promise<PreflightCheck[]> {
   const secrets = checkSecretsPresent(input);
+  const guard = checkTargetGuard(input.target);
+  if (guard.status === "fail") {
+    // Fail closed: probe nothing when the guard refuses the configuration.
+    const notRun = (name: string): PreflightCheck => ({
+      name,
+      status: "skip",
+      detail: "Not run: the host/tenant guard refused the configuration.",
+    });
+    return [
+      ...secrets,
+      guard,
+      notRun("Acumatica URL reachable"),
+      notRun("Acumatica OIDC discovery"),
+      notRun("Acumatica Connected App credentials"),
+      notRun("Acumatica tenant (OData path)"),
+      notRun("Acumatica contract API endpoint version"),
+      checkCallbackUrl(input.expectedCallbackUrl),
+    ];
+  }
   // Independent probes against the same host — run in parallel so a broken
   // instance doesn't multiply its timeout by the number of checks.
   const [reachable, oidc, creds, tenant, endpoint] = await Promise.all([
-    checkReachable(input.acumaticaUrl),
-    checkOidcDiscovery(input.acumaticaUrl),
+    checkReachable(input.target, input.acumaticaUrl),
+    checkOidcDiscovery(input.target, input.acumaticaUrl),
     checkClientCredentials(input),
-    checkTenantPath(input.acumaticaUrl, input.acumaticaTenant),
-    checkEndpointVersion(input.acumaticaUrl, input.acumaticaEndpointVersion, input.acumaticaEndpointName),
+    checkTenantPath(input.target, input.acumaticaUrl, input.acumaticaTenant),
+    checkEndpointVersion(
+      input.target,
+      input.acumaticaUrl,
+      input.acumaticaEndpointVersion,
+      input.acumaticaEndpointName
+    ),
   ]);
   return [
     ...secrets,
+    guard,
     reachable,
     oidc,
     creds,

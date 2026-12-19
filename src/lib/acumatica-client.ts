@@ -6,6 +6,7 @@ import { getAcumaticaTokenForUser } from "../auth/acumatica-oauth";
 import { withRateLimit } from "./rate-limiter";
 import { logHttpCall, logError } from "./logger";
 import { parseAcumaticaJson } from "./response-parse";
+import { acumaticaFetch, checkAcumaticaTarget } from "./acumatica-target";
 export { wrapFields, unwrapFields } from "./field-transforms";
 
 const ERROR_BODY_MAX_CHARS = 400;
@@ -64,7 +65,11 @@ export class AcumaticaClient {
    * platform adapter doesn't supply them, withRateLimit applies its built-in
    * defaults.
    */
-  private limited<T>(fn: () => Promise<T>): Promise<T> {
+  private async limited<T>(fn: () => Promise<T>): Promise<T> {
+    // Host/tenant guard first: a refused configuration makes no Acumatica
+    // call, takes no rate-limit slot and refreshes no token. doFetch/doWrite
+    // check again, together with each request URL's host.
+    checkAcumaticaTarget(this.env);
     return withRateLimit(this.env.store, this.acumaticaUsername, fn, this.env.rateLimits);
   }
 
@@ -297,7 +302,7 @@ export class AcumaticaClient {
   }
 
   private async doFetch(url: string, token: string): Promise<Response> {
-    return fetch(url, {
+    return acumaticaFetch(this.env, url, {
       method: "GET",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -312,7 +317,7 @@ export class AcumaticaClient {
     method: "PUT" | "POST",
     body: unknown
   ): Promise<Response> {
-    return fetch(url, {
+    return acumaticaFetch(this.env, url, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,

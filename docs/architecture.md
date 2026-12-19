@@ -491,6 +491,7 @@ src/
 │   └── docs-handler.ts            # Hono sub-app: renders markdown docs, mounts admin
 ├── lib/
 │   ├── acumatica-client.ts        # HTTP client, unwrapFields()
+│   ├── acumatica-target.ts        # Host/tenant guard; acumaticaFetch() for every Acumatica request
 │   ├── odata-filter.ts            # normalizeODataFilter()
 │   ├── gi-registry.ts             # GI gate + curated-schema assembly (pure leaf)
 │   ├── gi-registry-build.ts       # getGiRegistry() — lazy registry build + KV cache

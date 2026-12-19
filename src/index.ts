@@ -32,6 +32,7 @@ import { CloudflareR2BlobStore } from "./platform/cloudflare-r2-blob-store";
 import { DOTokenProvider } from "./platform/do-token-provider";
 import { AcumaticaAuthHandler } from "./auth/acumatica-auth-handler";
 import { ReauthRequiredError } from "./auth/acumatica-oauth";
+import { pickAcumaticaTargetEnv } from "./lib/acumatica-target";
 
 // Re-exported so the Cloudflare runtime can find the DO class named in
 // wrangler.jsonc's durable_objects bindings / migrations.
@@ -40,7 +41,7 @@ export { TokenManager } from "./token-manager";
 export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, AuthProps> {
   server = new McpServer({
     name: "mcp4acumatica",
-    version: "0.56.1",
+    version: "0.57.0",
   });
 
   // agents 0.21.0 types `props` as optional (`props?: Props`), but on this
@@ -100,6 +101,10 @@ export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, A
     // isolate, so hot-patching a `store` field onto it would be a
     // cross-request side effect masquerading as instance state.
     this.appEnv = {
+      // The host/tenant guard's variables, copied as a set so none can be
+      // dropped here (a missing ACUMATICA_PRODUCTION_HOST would turn the
+      // guard off for every tool call). The explicit fields below win.
+      ...pickAcumaticaTargetEnv(this.env),
       ACUMATICA_URL: this.env.ACUMATICA_URL,
       ACUMATICA_TENANT: this.env.ACUMATICA_TENANT,
       ACUMATICA_ENDPOINT_VERSION: this.env.ACUMATICA_ENDPOINT_VERSION,

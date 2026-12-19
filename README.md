@@ -208,6 +208,49 @@ The deploy gives you a `*.workers.dev` hostname out of the box. To attach a bran
 
 If you change hostnames, remember to add the new `https://<host>/callback` to your Connected Application's redirect URIs in SM303010.
 
+### Host/tenant guard for sandbox copies (optional)
+
+An Acumatica SaaS sandbox is a copy of your whole live site. It keeps the live tenant's **name** (usually `Production`), its Connected Applications (same client ids and secrets) and its users; only the host name differs. A second deployment pointed at a sandbox can therefore look exactly like production except for `ACUMATICA_URL`, and one wrong host would send it to live data. The guard makes that mistake fail closed. It is **off unless you set `ACUMATICA_PRODUCTION_HOST`**, so existing deployments behave exactly as before. A guard variable that is present but blank is refused rather than read as "off".
+
+| Variable | Meaning |
+|---|---|
+| `ACUMATICA_PRODUCTION_HOST` | Bare host name of your live site, e.g. `yourcompany.acumatica.com`. Setting it turns the guard on. |
+| `ACUMATICA_ENVIRONMENT` | `production` or `sandbox` (alias `non-production`). Unset or any other value means `production`, the strictest reading. |
+| `ACUMATICA_SANDBOX_HOSTS` | Comma-separated exact host names of sandbox copies, e.g. `yourcompany-sandbox.acumatica.com`. Must not include the production host. |
+| `ACUMATICA_PRODUCTION_TENANT` | Name of the live tenant. Default `Production`. |
+
+With the guard on:
+
+- **Production deployment:** the host of `ACUMATICA_URL` must be `ACUMATICA_PRODUCTION_HOST`.
+- **Sandbox deployment:** the host of `ACUMATICA_URL` must never be `ACUMATICA_PRODUCTION_HOST`, whatever the tenant. A tenant with the production tenant's name (case-insensitive) is allowed only on a host listed in `ACUMATICA_SANDBOX_HOSTS`; other tenants (for example a `TEST…` tenant) are allowed on any other host.
+- Hosts are compared exactly: case and one trailing dot are ignored, and so is the port (a different port on the live host is still the live host). There are no wildcards and no subdomain matching. A host with an empty or malformed label (such as a second trailing dot) is refused. Names are compared, not DNS answers, so IP addresses are refused; another name or alias for the live site would not be recognised — don't create one.
+- `ACUMATICA_URL` must be an `https` URL with a host name, no `user@` part, query or fragment; `ACUMATICA_TENANT` must be a plain name (known limit: a tenant name containing a space can't be used while the guard is on). If `ACUMATICA_CLIENT_ID` ends in `@<tenant>`, that tenant must be `ACUMATICA_TENANT` (the login lands in the client id's tenant); a sandbox deployment's client id must end in one.
+- Redirects from Acumatica are followed only to the same host and port as `ACUMATICA_URL`.
+- Setting any guard variable without `ACUMATICA_PRODUCTION_HOST`, a guard variable that is present but blank, a sandbox list that names the production host, or a list entry that is not a bare host name is refused.
+
+Every request to Acumatica (the login redirect, the token exchange and refresh, user info, the access check, REST and OData calls, and the preflight probes) is checked against these rules and against the host of `ACUMATICA_URL`. A refused configuration makes no request: logins return a 503 page, tool calls return an error, and the preflight page (`/docs/admin/preflight`) shows a failed **Acumatica host/tenant guard** row with the rule that failed.
+
+Example — production:
+
+```jsonc
+"ACUMATICA_URL": "https://yourcompany.acumatica.com",
+"ACUMATICA_TENANT": "Production",
+"ACUMATICA_ENVIRONMENT": "production",
+"ACUMATICA_PRODUCTION_HOST": "yourcompany.acumatica.com"
+```
+
+Example — a second worker on the sandbox copy, using the copied `Production` tenant:
+
+```jsonc
+"ACUMATICA_URL": "https://yourcompany-sandbox.acumatica.com",
+"ACUMATICA_TENANT": "Production",
+"ACUMATICA_ENVIRONMENT": "sandbox",
+"ACUMATICA_PRODUCTION_HOST": "yourcompany.acumatica.com",
+"ACUMATICA_SANDBOX_HOSTS": "yourcompany-sandbox.acumatica.com"
+```
+
+Give the sandbox worker its own KV namespace, buckets and `COOKIE_ENCRYPTION_KEY`, and add its `https://<sandbox worker>/callback` to the Connected Application's redirect URIs **in the sandbox** (SM303010).
+
 ## Connecting Claude
 
 ### Claude.ai / Claude Desktop
@@ -398,6 +441,7 @@ To use it, point Claude at the skill directory, or copy it into your own `.claud
 - **Read-only.** All current tools are read-only lookups. No data is created, modified, or deleted.
 - **Rate limiting.** 3 concurrent requests, 40 requests per minute, and a 1000-record cap per query by default -- all configurable from the admin console at `/docs/admin/settings` without redeploying. Limits are per user and count HTTP calls to Acumatica (not tool invocations). Rejections return a structured envelope with an exact `retryAfterSeconds` and are logged as `rate_limit_hit` events so you can tell whether the caps are too tight.
 - **Pagination refusal.** The list/query tools (`acumatica_list_entities`, `acumatica_run_inquiry`, `acumatica_list_generic_inquiries`) do not support pagination. When a response hits `ACUMATICA_MAX_RECORDS`, the tool returns a structured envelope (`truncated: true`, `paginationSupported: false`, `actionRequired: "..."`) instructing the AI to stop and ask the user for a narrower filter rather than retrieving more records.
+- **Host/tenant guard (optional).** For deployments next to an Acumatica sandbox copy of the live site, `ACUMATICA_PRODUCTION_HOST` and related settings make a sandbox deployment refuse the live host outright, and allow the live tenant's name only on listed sandbox hosts. Every outbound Acumatica request is checked. See [Host/tenant guard for sandbox copies](#hosttenant-guard-for-sandbox-copies-optional).
 - **Audit logging.** All tool invocations, auth events (login success/denied, consent accepted), and field redaction events are logged as structured JSON. View with `npx wrangler tail`.
 
 ## Platform Portability

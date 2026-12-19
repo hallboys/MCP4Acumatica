@@ -5,7 +5,13 @@ import { Hono } from "hono";
 import type { Env } from "../types/acumatica";
 import { getConfig, setConfig, deleteConfig, CONFIG_KEYS, validateConfigValue } from "../lib/config";
 import { hmacSign, hmacVerify, constantTimeEqual, parseCookies } from "../lib/crypto";
-import { runPreflight, runAuthenticatedChecks, type PreflightCheck } from "../lib/preflight";
+import {
+  runPreflight,
+  runAuthenticatedChecks,
+  checkTargetGuard,
+  type PreflightCheck,
+} from "../lib/preflight";
+import { pickAcumaticaTargetEnv } from "../lib/acumatica-target";
 import { DOTokenProvider } from "../platform/do-token-provider";
 import { logAdminAction } from "../lib/logger";
 
@@ -970,6 +976,7 @@ adminApp.get("/preflight/api", async (c) => {
     adminSecret: c.env.ADMIN_SECRET,
     cookieEncryptionKey: c.env.COOKIE_ENCRYPTION_KEY,
     expectedCallbackUrl: `${origin}/callback`,
+    target: pickAcumaticaTargetEnv(c.env),
   });
   return c.json({ checks });
 });
@@ -1015,6 +1022,12 @@ adminApp.post("/preflight/authed-checks", async (c) => {
     if (!c.env.ACUMATICA_URL || !c.env.ACUMATICA_TENANT) {
       return c.json({ ok: false, error: "ACUMATICA_URL / ACUMATICA_TENANT are not configured." }, 400);
     }
+    // Host/tenant guard before the token lookup, which may refresh the
+    // user's token against Acumatica (that path is guarded too).
+    const guard = checkTargetGuard(pickAcumaticaTargetEnv(c.env));
+    if (guard.status === "fail") {
+      return c.json({ ok: false, error: `${guard.detail} No request was made.` }, 400);
+    }
 
     const tokenResult = await new DOTokenProvider(c.env.TOKEN_MANAGER).getAccessToken(username);
     if (tokenResult.status !== "ok") {
@@ -1029,6 +1042,7 @@ adminApp.post("/preflight/authed-checks", async (c) => {
     }
 
     const results = await runAuthenticatedChecks(
+      pickAcumaticaTargetEnv(c.env),
       c.env.ACUMATICA_URL,
       c.env.ACUMATICA_TENANT,
       c.env.ACUMATICA_ENDPOINT_VERSION,

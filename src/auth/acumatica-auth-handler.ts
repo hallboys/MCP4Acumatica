@@ -7,6 +7,13 @@ import { docsApp } from "../docs/docs-handler";
 import { logAuthEvent } from "../lib/logger";
 import { encryptString, parseCookies } from "../lib/crypto";
 import { interpretTokenError } from "../lib/preflight";
+import {
+  acumaticaFetch,
+  AcumaticaTargetError,
+  assertAcumaticaRequestUrl,
+  checkAcumaticaTarget,
+  type AcumaticaTargetEnv,
+} from "../lib/acumatica-target";
 import installScript from "../../install.sh";
 
 // OAuth state cookie — binds the `state` parameter to the browser that
@@ -59,11 +66,41 @@ interface PendingConsent {
 
 const app = new Hono<{ Bindings: AuthEnv }>();
 
+/**
+ * 503 for a configuration the host/tenant guard refuses. The message names
+ * the rule and variables, not their values; the full detail is in the log.
+ */
+function guardRefusal(route: string, err: unknown): Response {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(
+    JSON.stringify({
+      level: "error",
+      type: "acumatica_target_refused",
+      timestamp: new Date().toISOString(),
+      route,
+      error: message,
+    })
+  );
+  return new Response(
+    `${message}\n\nThis server will not contact its configured Acumatica site. ` +
+      `Ask the server administrator to run the preflight check at /docs/admin/preflight.`,
+    { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } }
+  );
+}
+
 // ──────────────────────────────────────────────────────────────
 // Step 1: /authorize — Claude initiates the MCP OAuth flow.
 // Stash the MCP request, redirect straight to Acumatica login.
 // ──────────────────────────────────────────────────────────────
 app.get("/authorize", async (c) => {
+  // Host/tenant guard before anything else: never send a browser to an
+  // Acumatica site this deployment is not allowed to use.
+  try {
+    checkAcumaticaTarget(c.env);
+  } catch (err) {
+    return guardRefusal("/authorize", err);
+  }
+
   // parseAuthRequest() fetches the CIMD client-metadata document server-side
   // when the client_id is a URL (Claude.ai/Claude Code use CIMD). If that
   // fetch fails — the client's metadata endpoint is down (503) or the
@@ -121,6 +158,11 @@ app.get("/authorize", async (c) => {
   // on the Connected App in SM303010 (which has no scope field).
   acumaticaAuthorizeUrl.searchParams.set("scope", "api openid profile email offline_access");
   acumaticaAuthorizeUrl.searchParams.set("state", state);
+  try {
+    assertAcumaticaRequestUrl(c.env, acumaticaAuthorizeUrl.toString());
+  } catch (err) {
+    return guardRefusal("/authorize", err);
+  }
 
   // Bind the state to this browser via an HttpOnly cookie. /callback
   // will require cookie.state === query.state before exchanging the code.
@@ -151,6 +193,13 @@ app.get("/callback", async (c) => {
 
   if (!code || !state) {
     return c.text("Missing code or state in callback", 400);
+  }
+
+  // Host/tenant guard before the code is sent anywhere.
+  try {
+    checkAcumaticaTarget(c.env);
+  } catch (err) {
+    return guardRefusal("/callback", err);
   }
 
   // Verify the state cookie set at /authorize — this is what protects
@@ -190,20 +239,29 @@ app.get("/callback", async (c) => {
 
   // Exchange Acumatica code for tokens
   const origin = new URL(c.req.url).origin;
-  const tokenResponse = await fetch(
-    `${c.env.ACUMATICA_URL}/identity/connect/token`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        client_id: c.env.ACUMATICA_CLIENT_ID,
-        client_secret: c.env.ACUMATICA_CLIENT_SECRET,
-        redirect_uri: `${origin}/callback`,
-      }),
-    }
-  );
+  let tokenResponse: Response;
+  try {
+    tokenResponse = await acumaticaFetch(
+      c.env,
+      `${c.env.ACUMATICA_URL}/identity/connect/token`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code,
+          client_id: c.env.ACUMATICA_CLIENT_ID,
+          client_secret: c.env.ACUMATICA_CLIENT_SECRET,
+          redirect_uri: `${origin}/callback`,
+        }),
+      }
+    );
+  } catch (err) {
+    // Same 503 as the other refusals, not a bare 500. Anything else (a
+    // network failure) is rethrown and handled as before.
+    if (err instanceof AcumaticaTargetError) return guardRefusal("/callback", err);
+    throw err;
+  }
 
   if (!tokenResponse.ok) {
     // Do NOT log or echo the full response body — some IdentityServer
@@ -248,7 +306,7 @@ app.get("/callback", async (c) => {
     // Attempt 1: OIDC userinfo endpoint
     const oidcUrl = `${c.env.ACUMATICA_URL}/identity/connect/userinfo`;
     console.log(`User info: trying OIDC ${oidcUrl}`);
-    const oidcResp = await fetch(oidcUrl, {
+    const oidcResp = await acumaticaFetch(c.env, oidcUrl, {
       headers: {
         Authorization: `Bearer ${acumaticaTokens.access_token}`,
         Accept: "application/json",
@@ -272,7 +330,7 @@ app.get("/callback", async (c) => {
       console.log(`User info (OIDC): HTTP ${oidcResp.status}, trying auth contract...`);
       // Attempt 2: auth contract
       const authUrl = `${c.env.ACUMATICA_URL}/entity/auth/${c.env.ACUMATICA_ENDPOINT_VERSION}/UserSecurityInfo`;
-      const authResp = await fetch(authUrl, {
+      const authResp = await acumaticaFetch(c.env, authUrl, {
         headers: {
           Authorization: `Bearer ${acumaticaTokens.access_token}`,
           Accept: "application/json",
@@ -307,6 +365,7 @@ app.get("/callback", async (c) => {
   // however you like; a marker role is the recommended way.
   const canaryGi = c.env.ACUMATICA_CANARY_GI || "MCPAccess";
   const accessResult = await checkAccess(
+    c.env,
     c.env.ACUMATICA_URL,
     c.env.ACUMATICA_TENANT,
     acumaticaTokens.access_token,
@@ -509,6 +568,7 @@ type AccessCheckResult =
  * only found out via support tickets.
  */
 async function checkAccess(
+  target: AcumaticaTargetEnv,
   acumaticaUrl: string,
   tenant: string,
   accessToken: string,
@@ -525,7 +585,7 @@ async function checkAccess(
 
   let resp: Response;
   try {
-    resp = await fetch(giUrl, { headers });
+    resp = await acumaticaFetch(target, giUrl, { headers });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`Access check (canary GI): network failure: ${msg}`);
