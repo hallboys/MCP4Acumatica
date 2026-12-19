@@ -126,7 +126,11 @@ done for 2026R2.
 
 **Building for a second worker.** When a separate worker serves another instance (for
 example a release sandbox ahead of an upgrade), build that release into its own folder
-and upload it to that worker's index bucket, so the production index is untouched:
+and upload it to that worker's index bucket, so the production index is untouched.
+If that instance is a SaaS sandbox copy of the live site (same tenant names and client
+ids), turn on the host/tenant guard on both workers (README → "Host/tenant guard for
+sandbox copies"), and when you repoint the sandbox worker at a new sandbox, update its
+`ACUMATICA_SANDBOX_HOSTS` with `ACUMATICA_URL`:
 
 ```bash
 npm run build-docs-index -- path/to/2026R2 --out .index/2026R2

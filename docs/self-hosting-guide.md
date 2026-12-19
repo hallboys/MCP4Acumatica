@@ -230,6 +230,12 @@ const appEnv: AppEnv = {
   ACUMATICA_CLIENT_ID: process.env.ACUMATICA_CLIENT_ID!,
   ACUMATICA_CLIENT_SECRET: process.env.ACUMATICA_CLIENT_SECRET!,
   COOKIE_ENCRYPTION_KEY: process.env.COOKIE_ENCRYPTION_KEY!,
+  // Optional host/tenant guard (README → "Host/tenant guard for sandbox
+  // copies"). Copy all four: leaving ACUMATICA_PRODUCTION_HOST out turns it off.
+  ACUMATICA_ENVIRONMENT: process.env.ACUMATICA_ENVIRONMENT,
+  ACUMATICA_PRODUCTION_HOST: process.env.ACUMATICA_PRODUCTION_HOST,
+  ACUMATICA_SANDBOX_HOSTS: process.env.ACUMATICA_SANDBOX_HOSTS,
+  ACUMATICA_PRODUCTION_TENANT: process.env.ACUMATICA_PRODUCTION_TENANT,
   // Per-user rate limits, resolved once at startup: store override → env var →
   // built-in default (3 concurrent / 40 per minute / 2000 ms queue wait). Omit
   // the field entirely and `withRateLimit()` applies those same built-ins — but
@@ -250,10 +256,12 @@ The shared `refreshAcumaticaToken(config, refreshToken, username)` helper (expor
 
 ```typescript
 import type { ITokenProvider, TokenResult } from "./lib/token-provider";
-import { refreshAcumaticaToken } from "./auth/acumatica-oauth";
+import { refreshAcumaticaToken, type AcumaticaTokenConfig } from "./auth/acumatica-oauth";
 
+// cfg.target = pickAcumaticaTargetEnv(appEnv) (src/lib/acumatica-target.ts):
+// ACUMATICA_URL plus the host/tenant guard's variables, so the refresh is guarded too.
 class LockingTokenProvider implements ITokenProvider {
-  constructor(private store: IKeyValueStore, private redis: Redis, private cfg: { url: string; clientId: string; clientSecret: string; cookieKey: string }) {}
+  constructor(private store: IKeyValueStore, private redis: Redis, private cfg: AcumaticaTokenConfig & { cookieKey: string }) {}
 
   async getAccessToken(username: string): Promise<TokenResult> {
     // 1. read stored token; if access token has >60s life, return { status: "ok", accessToken }
@@ -506,4 +514,4 @@ A: These are implemented in `src/auth/acumatica-auth-handler.ts` (CF-specific). 
 A: Yes for caching (prevents stale data) and OAuth state (security). For tokens, TTL is not used -- expiration is handled by checking `expires_at` in the stored token JSON. If your store doesn't support automatic expiration, you can handle it in the `get()` method (check timestamp, return null if expired).
 
 **Q: Will the token refresh work without Cloudflare?**
-A: Yes. `getAcumaticaTokenForUser()` in `src/auth/acumatica-oauth.ts` uses `AppEnv` and standard `fetch()`. It reads/writes tokens via `env.store` and calls Acumatica's token endpoint directly. Fully portable.
+A: Yes. `getAcumaticaTokenForUser()` in `src/auth/acumatica-oauth.ts` uses `AppEnv` and standard `fetch()` (through the host/tenant guard's `acumaticaFetch()`). It reads/writes tokens via `env.store` and calls Acumatica's token endpoint directly. Fully portable.

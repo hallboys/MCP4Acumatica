@@ -1102,6 +1102,12 @@ export interface AppEnv {
   // their `_WithParameters` OData function. Off by default: parameterized GIs
   // are refused, as before 0.56.0, until the instance's release is verified.
   ACUMATICA_GI_PARAMETERS?: string;
+  // Host + tenant guard (src/lib/acumatica-target.ts). All optional; with
+  // none set the guard is off. ACUMATICA_PRODUCTION_HOST turns it on.
+  ACUMATICA_ENVIRONMENT?: string;
+  ACUMATICA_PRODUCTION_HOST?: string;
+  ACUMATICA_SANDBOX_HOSTS?: string;
+  ACUMATICA_PRODUCTION_TENANT?: string;
   // Resolved rate limits (KV override → env var → built-in default), computed
   // once when the session starts so the hot path needs no extra KV read.
   // Optional: when absent, withRateLimit() falls back to DEFAULT_RATE_LIMITS.
@@ -1148,6 +1154,12 @@ export interface Env {
   ACUMATICA_RATE_LIMIT_QUEUE_WAIT_MS?: string;
   ACUMATICA_GI_COUNT?: string;
   ACUMATICA_GI_PARAMETERS?: string;
+  // Host + tenant guard (src/lib/acumatica-target.ts). All optional; with
+  // none set the guard is off. ACUMATICA_PRODUCTION_HOST turns it on.
+  ACUMATICA_ENVIRONMENT?: string;
+  ACUMATICA_PRODUCTION_HOST?: string;
+  ACUMATICA_SANDBOX_HOSTS?: string;
+  ACUMATICA_PRODUCTION_TENANT?: string;
   // Raw KV binding (used by auth handler and admin handler which need direct KV access)
   TOKEN_STORE: KVNamespace;
   // OAuth provider — OAUTH_KV is required by @cloudflare/workers-oauth-provider internally

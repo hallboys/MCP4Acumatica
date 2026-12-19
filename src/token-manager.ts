@@ -9,6 +9,7 @@ import {
   USER_TOKEN_TTL_SECONDS,
 } from "./auth/acumatica-oauth";
 import { decryptString, encryptString } from "./lib/crypto";
+import { pickAcumaticaTargetEnv } from "./lib/acumatica-target";
 
 const STORAGE_KEY = "token";
 
@@ -105,7 +106,7 @@ export class TokenManager extends DurableObject<Env> {
 
     const outcome = await refreshAcumaticaToken(
       {
-        url: this.env.ACUMATICA_URL,
+        target: pickAcumaticaTargetEnv(this.env),
         clientId: this.env.ACUMATICA_CLIENT_ID,
         clientSecret: this.env.ACUMATICA_CLIENT_SECRET,
       },
