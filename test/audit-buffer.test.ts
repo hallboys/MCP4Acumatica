@@ -10,6 +10,7 @@ import {
   MAX_ENTRY_CHARS,
   RETRY_DELAY_MS,
   serializeEntry,
+  USED_ID_TTL_MS,
   type AuditStorage,
 } from "../src/lib/audit-buffer.ts";
 
@@ -194,4 +195,41 @@ test("oversized entries are cut down but still identify the call", () => {
   const viaError = serializeEntry({ ...base, error: big });
   assert.ok(viaError.length <= MAX_ENTRY_CHARS);
   assert.equal(JSON.parse(viaError).tool, "t");
+});
+
+test("appendOnce stores entries only the first time an id is used", async () => {
+  const t = setup();
+  assert.equal(await t.buffer.appendOnce("a", entries(0, 1)), true);
+  assert.equal(await t.buffer.appendOnce("b", entries(1, 1)), true);
+  assert.equal(await t.buffer.appendOnce("a", entries(9, 1)), false);
+  await t.fire();
+  assert.equal(await t.buffer.appendOnce("a", entries(9, 1)), false, "still used after a flush");
+  assert.deepEqual(t.logged(), [0, 1]);
+});
+
+test("of several appendOnce calls at the same moment with one id, one wins", async () => {
+  const t = setup();
+  const results = await Promise.all([0, 1, 2].map((n) => t.buffer.appendOnce("a", entries(n, 1))));
+  assert.deepEqual(results, [true, false, false]);
+  await t.fire();
+  assert.deepEqual(t.logged(), [0]);
+});
+
+test("if appendOnce cannot store the entries, the id stays used", async () => {
+  const t = setup();
+  t.state.failAlarm = true;
+  await assert.rejects(t.buffer.appendOnce("a", entries(0, 1)));
+  t.state.failAlarm = false;
+  assert.equal(await t.buffer.appendOnce("a", entries(0, 1)), false);
+});
+
+test("used ids are forgotten only long after an approval has expired", async () => {
+  const t = setup();
+  await t.buffer.appendOnce("a", entries(0, 1));
+  t.state.now += USED_ID_TTL_MS;
+  await t.buffer.appendOnce("b", entries(1, 1));
+  assert.equal(await t.buffer.appendOnce("a", entries(2, 1)), false);
+  t.state.now += 1;
+  await t.buffer.appendOnce("c", entries(3, 1));
+  assert.equal(await t.buffer.appendOnce("a", entries(4, 1)), true);
 });

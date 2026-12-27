@@ -154,13 +154,32 @@ export interface MutationEntry {
    * so sensitive fields (SSN, salary, etc.) do not appear in the audit trail.
    */
   fields: Record<string, unknown>;
-  /** True when this was a dry-run preview — no write was sent to Acumatica. */
+  /** True when no write was sent to Acumatica. */
   dryRun: boolean;
+  /**
+   * preview: the client cannot ask a person, so nothing was written.
+   * asked / approved / declined: what the person was asked and answered.
+   * rejected: the approval was altered, expired, used before or not for this write.
+   * written / failed: the request to Acumatica; see `reason`.
+   */
+  outcome: "preview" | "asked" | "approved" | "declined" | "rejected" | "written" | "failed";
+  /** Links the entries of one approval. */
+  approvalId?: string;
+  /**
+   * rejected: why. failed: `not_sent`, `refused` by Acumatica, or `unknown`
+   * (the record may have been saved, e.g. when the connection broke).
+   * written: `not_confirmed: <fields>` if the reply did not show those values.
+   */
+  reason?: string;
+  // The calling client, so the live log line is as complete as the stored entry.
+  protocolVersion?: string;
+  clientName?: string;
+  clientVersion?: string;
 }
 
 /**
- * Log an attempted mutation (write) tool call. Emitted for both dry-run
- * previews and committed writes so every mutation attempt is in the trail.
+ * Log one step of a write tool call. Emitted for every step (see `outcome`),
+ * so every attempt is in the trail.
  * Field values are redacted by the caller before being passed here.
  *
  * `console.log` only reaches `wrangler tail`; Logpush does not capture DO
@@ -168,15 +187,18 @@ export interface MutationEntry {
  * it emitted, letting the DO also buffer it to R2 for the durable audit trail
  * / admin console — the same split used for `tool_invocation` in call-tool.ts.
  */
-export function logMutation(entry: MutationEntry): Record<string, unknown> {
-  const record = {
+export function mutationRecord(entry: MutationEntry): Record<string, unknown> {
+  return {
     entryId: crypto.randomUUID(),
     level: "info",
     type: "write_mutation",
     ...entry,
   };
+}
+
+/** The live log line for a record that is also stored in the audit trail. */
+export function logMutation(record: Record<string, unknown>): void {
   console.log(JSON.stringify(record));
-  return record;
 }
 
 /**

@@ -9,6 +9,7 @@ import type { ToolDefinition } from "./tool-catalog";
 import { ReauthRequiredError } from "../auth/acumatica-oauth.ts";
 import { logError, logRateLimit, logRedaction } from "../lib/logger.ts";
 import { RateLimitError, rateLimitEnvelope } from "../lib/rate-limiter.ts";
+import { ApprovalRequest, type ApprovalChannel } from "./write-approval.ts";
 import { redactFields, redactParamsForLog, scrubText } from "../lib/redact.ts";
 
 /** Who is calling, and how this way of serving handles logging and re-auth. */
@@ -23,6 +24,8 @@ export interface ToolSession {
   redactPatterns: string | undefined;
   redactSkip: string | undefined;
   client: ToolClient;
+  /** Set only when this client can ask a person to approve a write. */
+  approval?: ApprovalChannel;
   /** Store audit entries durably. Must not throw. */
   recordAudit: (entries: Record<string, unknown>[]) => Promise<void>;
   /** The caller's Acumatica login is dead: make their client sign in again. */
@@ -43,7 +46,11 @@ export function describeClient(protocolVersion: unknown, info: unknown): ToolCli
   return { protocolVersion: text(protocolVersion), clientName: text(name), clientVersion: text(version) };
 }
 
-export type ToolCallResult = { content: Array<{ type: "text"; text: string }> };
+export type ToolCallResult = {
+  content: Array<{ type: "text"; text: string }>;
+  /** Ask the person this instead of sending `content`. Only with `session.approval`. */
+  approvalRequest?: ApprovalRequest;
+};
 
 /** Shows which clients still use which protocol version. */
 function withClient(entries: Record<string, unknown>[], client: ToolClient): Record<string, unknown>[] {
@@ -76,11 +83,16 @@ export async function executeTool(
       env,
       username,
       audit: (entry) => { toolEntries.push(entry); },
+      client: session.client,
+      approval: session.approval,
     });
+    // Not redacted: the person has to see exactly what they approve. The tool
+    // already redacted the values it read from Acumatica.
+    const approvalRequest = result instanceof ApprovalRequest ? result : undefined;
 
     // Apply sensitive field redaction (uses KV config with env var fallback)
-    const { data, redactedFields: redacted } = tool.skipRedaction
-      ? { data: result, redactedFields: [] as string[] }
+    const { data, redactedFields: redacted } = tool.skipRedaction || approvalRequest
+      ? { data: approvalRequest ? { waitingFor: "approval by the user" } : result, redactedFields: [] as string[] }
       : redactFields(result, session.redactPatterns, session.redactSkip);
 
     if (redacted.length > 0) {
@@ -115,7 +127,7 @@ export async function executeTool(
         text: `[Note: ${redacted.length} sensitive field(s) were automatically redacted. Verify critical data directly in Acumatica.]`,
       });
     }
-    return { content };
+    return approvalRequest ? { content, approvalRequest } : { content };
   } catch (error) {
     const message = error instanceof Error ? error.message : "An unexpected error occurred.";
 
@@ -152,8 +164,7 @@ export async function executeTool(
       );
     }
 
-    // A dry-run mutation entry may already have been collected before a later
-    // failure — persist it too so the attempt is in the durable trail.
+    // Entries the tool added before it failed (e.g. a failed write).
     entries.push(...toolEntries);
     await session.recordAudit(withClient(entries, session.client));
 

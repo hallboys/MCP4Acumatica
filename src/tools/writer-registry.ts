@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { z } from "zod";
-import type { AppEnv } from "../types/acumatica";
-import { AcumaticaClient, wrapFields, unwrapFields } from "../lib/acumatica-client";
-import { getConfig } from "../lib/config";
-import { logMutation } from "../lib/logger";
+import { AcumaticaApiError, AcumaticaClient, wrapFields, unwrapFields } from "../lib/acumatica-client";
+import { logMutation, mutationRecord, type MutationEntry } from "../lib/logger";
 import { redactFields } from "../lib/redact";
+import { writesEnabled } from "./tool-annotations";
+import type { ToolContext } from "./tool-catalog";
+import { ApprovalRequest, describeWrite, hashPayload, hideValues, unconfirmedFields } from "./write-approval";
 import { validateWriterPayload } from "./writer-validation";
 
 const PAYLOAD_MAX_CHARS = 8_000;
@@ -27,6 +28,8 @@ export interface WriterToolSpec {
    * but wrong for entities keyed differently, so set it explicitly per entity.
    */
   keyField?: string;
+  /** Field shown beside the key when a person is asked to approve a change. */
+  nameField?: string;
   /** Optional $expand value (comma-separated sub-entity names to include in the response). */
   expand?: string;
   /**
@@ -37,13 +40,9 @@ export interface WriterToolSpec {
    */
   allowedFields: readonly string[];
   /**
-   * Allowed inner field names for nested sub-entity objects, keyed by the
-   * top-level field name (which must also appear in `allowedFields`). A nested
-   * object whose key is listed here is validated against its inner allowlist;
-   * an inner field not in the list is rejected before reaching Acumatica. A
-   * top-level key that is present in `allowedFields` but absent here may not be
-   * an object. This closes the allowlist to the sub-entity level rather than
-   * accepting arbitrary inner fields.
+   * Allowed inner field names of nested objects, keyed by path ("MainContact",
+   * "MainContact.Address"). A field that is not listed here may not be an
+   * object, so no unchecked inner field reaches Acumatica.
    */
   nestedAllowedFields?: Readonly<Record<string, readonly string[]>>;
 }
@@ -63,31 +62,16 @@ export const WRITER_TOOLS: readonly WriterToolSpec[] = [
       "Uses PUT-as-upsert: if CustomerID is provided the existing record is updated; if omitted Acumatica assigns an auto-number ID and creates a new record. " +
       "Pass a JSON object via the `payload` parameter with any of the allowed fields. " +
       "Write tools are disabled by default — an admin must enable them at /docs/admin/settings before this tool will apply changes. " +
-      "Call without `confirm` first to preview what would be written (dry-run). Pass `confirm: 'true'` to commit. " +
-      "Allowed top-level fields: CustomerID, CustomerName, CustomerClass, Status, Email, Phone1, MainContact (nested: Email, Phone1, Address1, Address2, City, State, PostalCode, Country).",
+      "Nothing is written until the user approves it: their client shows them the exact change and asks. If the client cannot ask, this tool only returns a preview. If the user declines, do not call it again unless they ask you to. " +
+      "Allowed top-level fields: CustomerID, CustomerName, CustomerClass, Status, Email, MainContact (nested: Email, Phone1, Address (nested: AddressLine1, AddressLine2, City, State, PostalCode, Country)).",
     entity: "Customer",
     keyField: "CustomerID",
-    expand: "MainContact",
-    allowedFields: [
-      "CustomerID",
-      "CustomerName",
-      "CustomerClass",
-      "Status",
-      "Email",
-      "Phone1",
-      "MainContact",
-    ],
+    nameField: "CustomerName",
+    expand: "MainContact,MainContact/Address",
+    allowedFields: ["CustomerID", "CustomerName", "CustomerClass", "Status", "Email", "MainContact"],
     nestedAllowedFields: {
-      MainContact: [
-        "Email",
-        "Phone1",
-        "Address1",
-        "Address2",
-        "City",
-        "State",
-        "PostalCode",
-        "Country",
-      ],
+      MainContact: ["Email", "Phone1", "Address"],
+      "MainContact.Address": ["AddressLine1", "AddressLine2", "City", "State", "PostalCode", "Country"],
     },
   },
 ] as const;
@@ -108,12 +92,6 @@ export function writerParamsShape(_spec: WriterToolSpec): Record<string, z.ZodTy
         "Only the fields listed in the tool description are accepted — any others are rejected before anything is sent to Acumatica. " +
         "Example: '{\"CustomerName\": \"Acme Corp\", \"CustomerClass\": \"DEFAULT\", \"Email\": \"accounts@acme.com\"}'"
       ),
-    confirm: z
-      .string()
-      .optional()
-      .describe(
-        "Pass 'true' to commit the change. Omit (or pass anything else) to get a dry-run preview of exactly what would be written — no data is changed."
-      ),
   };
 }
 
@@ -123,108 +101,252 @@ export function writerParamsShape(_spec: WriterToolSpec): Record<string, z.ZodTy
  * Shared handler for all write tools.
  *
  * Safety layers (in order):
- * 1. Writes-enabled kill-switch — returns an error if disabled.
- * 2. Payload size cap — rejects oversized JSON strings.
- * 3. JSON parse — rejects malformed JSON or non-object payloads.
- * 4. Field allowlist (top-level + nested) — rejects any key not allowed.
- * 5. Dry-run gate — returns a preview if confirm !== "true".
- * 6. wrapFields() — converts plain values to {value: X} before PUT.
- * 7. Mutation audit log — emitted for BOTH dry-run and committed, and forwarded
- *    to `auditSink` (when provided) so the DO can persist it to R2. Values are
- *    redacted using the same configured REDACT_PATTERNS/REDACT_SKIP as reads.
+ * 1. Writes-enabled kill-switch, read live on every call.
+ * 2. Payload checks: size, JSON object, field allowlist (top-level + nested).
+ * 3. A person's approval. The first call returns the question; the client then
+ *    repeats the call with the answer. A client that cannot ask gets a preview.
+ * 4. The approval must be for this tool, this payload and this user, recent,
+ *    and not used before, and the record must still be as the person saw it.
+ *    It is used up and logged before the write, so a write that then fails has
+ *    to be approved again: a second question is better than a duplicate record.
+ *
+ * Every step is logged with values redacted by the same configured
+ * REDACT_PATTERNS/REDACT_SKIP as reads.
  */
-export async function runWriter(
-  spec: WriterToolSpec,
-  env: AppEnv,
-  acumaticaUsername: string,
-  args: { payload: string; confirm?: string },
-  auditSink?: (entry: Record<string, unknown>) => void
-): Promise<unknown> {
-  // 1. Kill-switch
-  const writesEnabled = await getConfig(env.store, "writes_enabled", env.ACUMATICA_WRITES_ENABLED);
-  if (writesEnabled?.trim().toLowerCase() !== "true") {
+export async function runWriter(spec: WriterToolSpec, payload: string, context: ToolContext): Promise<unknown> {
+  const { env, username, audit, approval } = context;
+
+  // Not getConfig(), which answers a storage failure with the environment value:
+  // that could override an admin who turned writes off. Here a failure throws.
+  const setting = async (key: string, fallback: string | undefined) =>
+    (await env.store.get(`config:${key}`)) ?? fallback;
+
+  if (!writesEnabled(await setting("writes_enabled", env.ACUMATICA_WRITES_ENABLED))) {
     return {
       error:
         "Write tools are currently disabled. An admin must set 'Enable Write Tools' to 'true' at /docs/admin/settings before mutations are permitted.",
     };
   }
 
-  // 2-4. Payload size cap + JSON parse + top-level & nested field allowlist
-  const validation = validateWriterPayload(
-    args.payload,
-    spec.allowedFields,
-    PAYLOAD_MAX_CHARS,
-    spec.nestedAllowedFields
-  );
+  const validation = validateWriterPayload(payload, spec.allowedFields, PAYLOAD_MAX_CHARS, spec.nestedAllowedFields);
   if (!validation.ok) return { error: validation.error };
-  const payloadObj = validation.data;
+  const fields = validation.data;
 
-  const isDryRun = args.confirm !== "true";
+  const redactPatterns = await setting("redact_patterns", env.REDACT_PATTERNS);
+  const redactSkip = await setting("redact_skip", env.REDACT_SKIP);
+  const redact = (data: unknown) =>
+    redactFields(data, redactPatterns, redactSkip).data as Record<string, unknown>;
+  const redactedFields = redact(fields);
+  const mutation = (
+    outcome: MutationEntry["outcome"],
+    extra: Pick<MutationEntry, "approvalId" | "reason" | "recordKey"> = {}
+  ) =>
+    mutationRecord({
+      timestamp: new Date().toISOString(),
+      tool: spec.name,
+      acumaticaUsername: username,
+      entity: spec.entity,
+      fields: redactedFields,
+      dryRun: outcome !== "written" && (outcome !== "failed" || extra.reason === "not_sent"),
+      outcome,
+      ...extra,
+      ...context.client,
+    });
+  const log = (...args: Parameters<typeof mutation>) => {
+    const record = mutation(...args);
+    logMutation(record);
+    audit(record);
+  };
 
-  // Redact field values for logging using the same admin-configured patterns
-  // as read responses (KV override with env-var fallback), so REDACT_PATTERNS /
-  // REDACT_SKIP apply to the audit trail too. Used for BOTH the mutation log
-  // and the http-call `params` (so PII never lands unredacted in tail logs).
-  const redactPatterns = await getConfig(env.store, "redact_patterns", env.REDACT_PATTERNS);
-  const redactSkip = await getConfig(env.store, "redact_skip", env.REDACT_SKIP);
-  const { data: redactedForLog } = redactFields(payloadObj, redactPatterns, redactSkip);
-
-  // 5. Dry-run gate
-  if (isDryRun) {
-    auditSink?.(
-      logMutation({
-        timestamp: new Date().toISOString(),
-        tool: spec.name,
-        acumaticaUsername,
-        entity: spec.entity,
-        fields: redactedForLog as Record<string, unknown>,
-        dryRun: true,
-      })
-    );
+  const keyField = spec.keyField ?? `${spec.entity}ID`;
+  const key = fields[keyField] as string | undefined;
+  if (key !== undefined && !isUsableKey(key)) {
     return {
-      dryRun: true,
-      willWrite: wrapFields(payloadObj),
-      target: `PUT ${spec.entity}`,
-      note: "This is a preview — no data has been changed. Re-call with confirm='true' to commit.",
+      error:
+        `${keyField} must be text without surrounding spaces or any of / \\ ? # %. ` +
+        `Leave it out to create a record with an automatic number.`,
     };
   }
 
-  // 6. Commit. The http-call log gets the REDACTED payload as `params` — the
-  // real (unredacted) data goes in the request body only.
-  const client = new AcumaticaClient(env, acumaticaUsername);
-  const query: Record<string, string> = {};
-  if (spec.expand) query.$expand = spec.expand;
+  if (!approval) {
+    log("preview");
+    return {
+      dryRun: true,
+      willWrite: wrapFields(fields),
+      target: `PUT ${spec.entity}`,
+      note:
+        "Preview only: no data has been changed. Every write needs the user's approval, and this connection cannot ask for it. " +
+        "Calling again will not write either. Tell the user, who can make the change in Acumatica.",
+    };
+  }
 
-  const response = await client.put<Record<string, unknown>>(
-    spec.entity,
-    spec.name,
-    wrapFields(payloadObj) as Record<string, unknown>,
-    redactedForLog as Record<string, unknown>,
-    query
-  );
+  const client = new AcumaticaClient(env, username);
+  const query: Record<string, string> = spec.expand ? { $expand: spec.expand } : {};
+  type AcumaticaRecord = Record<string, unknown> | null;
 
-  const result = unwrapFields(response);
-  const resultObj = result as Record<string, unknown>;
-  const keyField = spec.keyField ?? `${spec.entity}ID`;
-  const recordKey = (resultObj?.[keyField] as string) ?? undefined;
-
-  // 7. Mutation audit log
-  auditSink?.(
-    logMutation({
-      timestamp: new Date().toISOString(),
-      tool: spec.name,
-      acumaticaUsername,
+  /** The record this write would change, or null when it would create one. */
+  const readCurrent = async (): Promise<AcumaticaRecord> => {
+    if (key === undefined) return null;
+    let current: AcumaticaRecord;
+    try {
+      const path = `${spec.entity}/${encodeURIComponent(key)}`;
+      current = unwrapFields(await client.get(path, spec.name, redact({ [keyField]: key }), query)) as AcumaticaRecord;
+    } catch (error) {
+      if (error instanceof AcumaticaApiError && error.statusCode === 404) return null;
+      throw error;
+    }
+    if (!sameKey(current?.[keyField], key)) {
+      throw new Error(`Acumatica did not return the requested ${spec.entity}, so nothing was written.`);
+    }
+    return current;
+  };
+  const describe = (current: AcumaticaRecord, shown: AcumaticaRecord) =>
+    describeWrite({
       entity: spec.entity,
-      recordKey,
-      fields: redactedForLog as Record<string, unknown>,
-      dryRun: false,
-    })
-  );
+      target: `${env.ACUMATICA_TENANT}, ${new URL(env.ACUMATICA_URL).host}`,
+      key,
+      nameField: spec.nameField,
+      fields,
+      current,
+      shown,
+    });
+  // The question with nothing hidden: covers everything the person's answer depends on.
+  const fingerprint = (current: AcumaticaRecord) => approval.fingerprint(describe(current, current));
 
+  const hash = await hashPayload(payload);
+  const answer = await approval.answer();
+
+  if (answer.kind === "none") {
+    // If the record cannot be read, the error is returned and nobody is asked.
+    const current = await readCurrent();
+    const state = { id: crypto.randomUUID(), tool: spec.name, hash, record: await fingerprint(current) };
+    log("asked", { approvalId: state.id });
+    return new ApprovalRequest(describe(current, current && redact(current)), state);
+  }
+
+  const reject = (reason: string, explanation: string, approvalId?: string) => {
+    log("rejected", { reason, approvalId });
+    return { error: explanation };
+  };
+  const ASK_AGAIN = "Nothing was written. Call this tool again to ask the user afresh.";
+  // For replies that a repeat of a successful write can also get.
+  const CHECK_FIRST =
+    "This call wrote nothing, but an earlier one may have made the change. " +
+    "Do not call this tool again on your own: check the record in Acumatica first, or ask the user.";
+  if (answer.kind === "invalid") {
+    return answer.reason === "expired"
+      ? reject("expired", `The approval is more than five minutes old. ${CHECK_FIRST}`)
+      : reject(answer.reason, `The approval was not accepted: it could not be verified. ${ASK_AGAIN}`);
+  }
+  const { id } = answer.state;
+  if (answer.state.tool !== spec.name || answer.state.hash !== hash) {
+    return reject("different_change", `The approval was not accepted: it was given for a different change. ${ASK_AGAIN}`, id);
+  }
+
+  // Goes straight to the audit trail, not through audit(): a write whose
+  // approval could not be recorded must not happen.
+  const settle = async (...args: Parameters<typeof mutation>): Promise<"stored" | "used before" | "failed"> => {
+    const record = mutation(...args);
+    try {
+      if (!(await approval.settle(id, record))) return "used before";
+      logMutation(record);
+      return "stored";
+    } catch {
+      // It may have been stored although the reply was lost, so say how it ended.
+      log("rejected", { approvalId: id, reason: "not_recorded" });
+      return "failed";
+    }
+  };
+  const alreadyUsed = () => reject("already_used", `This approval was already used. ${CHECK_FIRST}`, id);
+
+  if (!answer.approved) {
+    // Whether or not it could be recorded, the answer was no.
+    if ((await settle("declined", { approvalId: id })) === "used before") return alreadyUsed();
+    return {
+      written: false,
+      note: "The user did not approve this change. Nothing was written. Do not try again unless the user asks for it.",
+    };
+  }
+
+  // Someone may have changed or created the record since the person was asked.
+  let current: AcumaticaRecord;
+  try {
+    current = await readCurrent();
+  } catch (error) {
+    log("rejected", { approvalId: id, reason: "record_not_read" });
+    throw error;
+  }
+  if ((await fingerprint(current)) !== answer.state.record) {
+    // A repeat of a successful write also ends here, so check for that first.
+    if ((await settle("rejected", { approvalId: id, reason: "record_changed" })) === "used before") return alreadyUsed();
+    return { error: `The record in Acumatica changed after the user was asked. ${ASK_AGAIN}` };
+  }
+  const recorded = await settle("approved", { approvalId: id });
+  if (recorded === "used before") return alreadyUsed();
+  if (recorded !== "stored") {
+    throw new Error("The approval could not be recorded, so nothing was written. Try again later.");
+  }
+
+  let response: Record<string, unknown>;
+  try {
+    // The http-call log gets the redacted payload; the real one goes only in the body.
+    response = await client.put<Record<string, unknown>>(
+      spec.entity,
+      spec.name,
+      wrapFields(fields) as Record<string, unknown>,
+      redactedFields,
+      query,
+      hideValues([
+        { raw: fields, redacted: redactedFields },
+        { raw: current, redacted: current && redact(current) },
+      ])
+    );
+  } catch (error) {
+    // Only an answer from Acumatica, or a broken connection, has a status.
+    const status = error instanceof AcumaticaApiError ? error.statusCode : undefined;
+    const reason = status === undefined ? "not_sent" : status >= 400 && status < 500 ? "refused" : "unknown";
+    log("failed", { approvalId: id, reason });
+    if (reason !== "unknown") throw error;
+    throw new Error(
+      `${(error as Error).message} The record may have been saved. ` +
+        "Do not call this tool again on your own: check the record in Acumatica first, or ask the user."
+    );
+  }
+
+  const result = unwrapFields(response) as Record<string, unknown>;
+  const recordKey = (result?.[keyField] as string) ?? undefined;
+  const unconfirmed = unconfirmedFields(fields, result).filter(
+    (field) => !(field === keyField && sameKey(recordKey, key))
+  );
+  log("written", {
+    approvalId: id,
+    recordKey: redact({ [keyField]: recordKey })[keyField] as string | undefined,
+    ...(unconfirmed.length > 0 ? { reason: `not_confirmed: ${unconfirmed.join(", ")}` } : {}),
+  });
   return {
     action: "upsert",
     entity: spec.entity,
     recordKey,
+    ...(unconfirmed.length > 0
+      ? {
+          warning:
+            `Acumatica accepted the write, but its reply does not show the approved value for: ${unconfirmed.join(", ")}. ` +
+            "Tell the user to check these fields in Acumatica.",
+        }
+      : {}),
     result,
   };
+}
+
+/** Safe as one URL path segment: "." would address the whole list. */
+function isUsableKey(key: unknown): boolean {
+  return (
+    typeof key === "string" && key !== "" && key === key.trim() &&
+    key !== "." && key !== ".." && !/[/\\?#%\p{C}]/u.test(key)
+  );
+}
+
+/** Acumatica pads keys with spaces and ignores their case. */
+function sameKey(a: unknown, b: unknown): boolean {
+  return String(a ?? "").trim().toUpperCase() === String(b ?? "").trim().toUpperCase();
 }

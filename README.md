@@ -395,7 +395,7 @@ Microsoft's reference: [Set up custom federated connectors](https://learn.micros
 ### Write (disabled and hidden from clients by default; enable at `/docs/admin/settings`)
 | Tool | Description |
 |------|-------------|
-| `acumatica_create_or_update_customer` | Create or update a Customer via PUT-as-upsert, with dry-run preview and `confirm` gate |
+| `acumatica_create_or_update_customer` | Create or update a Customer via PUT-as-upsert, after the user approves the exact change (preview only if the client cannot ask) |
 
 > **Tip:** Use `acumatica_describe_entity` first to discover available fields, then `acumatica_list_entities` to search/filter. For Generic Inquiries, use `acumatica_list_generic_inquiries` to find GI names and `acumatica_describe_inquiry` to see available fields. See [docs/example-prompts.md](docs/example-prompts.md) for usage patterns.
 

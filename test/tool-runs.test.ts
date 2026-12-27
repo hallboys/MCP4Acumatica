@@ -89,19 +89,13 @@ test("list_entities sends every query option", async () => {
   assert.deepEqual(["$filter", "$top", "$select", "$orderby", "$expand"].map((k) => q.get(k)), ["A eq 1", "7", "A", "A desc", "Contacts"]);
 });
 
-test("a write without confirm changes nothing and is audited as a preview", async () => {
-  const r = await runTool(WRITER, { payload: '{"CustomerName":"Acme"}' });
+test("without a way to ask a person, a write is only previewed", async () => {
+  // `confirm` was how the model approved its own writes before.
+  const r = await runTool(WRITER, { payload: '{"CustomerName":"Acme"}', confirm: "true" });
   assert.deepEqual(r.requests, []);
   assert.equal(JSON.parse(r.text).dryRun, true);
   const entry = r.audit.find((e) => e.type === "write_mutation")!;
-  assert.deepEqual([entry.dryRun, entry.acumaticaUsername], [true, "jane"]);
-});
-
-test("a confirmed write sends one PUT and is audited", async () => {
-  const r = await runTool(WRITER, { payload: '{"CustomerName":"Acme"}', confirm: "true" });
-  assert.deepEqual(r.requests.map((q) => q.method), ["PUT"]);
-  assert.deepEqual(JSON.parse(r.requests[0]!.body!), { CustomerName: { value: "Acme" } });
-  assert.equal(r.audit.find((e) => e.type === "write_mutation")!.dryRun, false);
+  assert.deepEqual([entry.outcome, entry.dryRun, entry.acumaticaUsername], ["preview", true, "jane"]);
 });
 
 test("pasted inquiry XML is not copied into the audit log", async () => {

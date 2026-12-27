@@ -1068,17 +1068,13 @@
   {
     "name": "acumatica_create_or_update_customer",
     "title": "Create Or Update Customer",
-    "description": "Create a new Customer or update an existing one in Acumatica. Uses PUT-as-upsert: if CustomerID is provided the existing record is updated; if omitted Acumatica assigns an auto-number ID and creates a new record. Pass a JSON object via the `payload` parameter with any of the allowed fields. Write tools are disabled by default — an admin must enable them at /docs/admin/settings before this tool will apply changes. Call without `confirm` first to preview what would be written (dry-run). Pass `confirm: 'true'` to commit. Allowed top-level fields: CustomerID, CustomerName, CustomerClass, Status, Email, Phone1, MainContact (nested: Email, Phone1, Address1, Address2, City, State, PostalCode, Country).",
+    "description": "Create a new Customer or update an existing one in Acumatica. Uses PUT-as-upsert: if CustomerID is provided the existing record is updated; if omitted Acumatica assigns an auto-number ID and creates a new record. Pass a JSON object via the `payload` parameter with any of the allowed fields. Write tools are disabled by default — an admin must enable them at /docs/admin/settings before this tool will apply changes. Nothing is written until the user approves it: their client shows them the exact change and asks. If the client cannot ask, this tool only returns a preview. If the user declines, do not call it again unless they ask you to. Allowed top-level fields: CustomerID, CustomerName, CustomerClass, Status, Email, MainContact (nested: Email, Phone1, Address (nested: AddressLine1, AddressLine2, City, State, PostalCode, Country)).",
     "inputSchema": {
       "type": "object",
       "properties": {
         "payload": {
           "type": "string",
           "description": "JSON object with fields to create or update. Only the fields listed in the tool description are accepted — any others are rejected before anything is sent to Acumatica. Example: '{\"CustomerName\": \"Acme Corp\", \"CustomerClass\": \"DEFAULT\", \"Email\": \"accounts@acme.com\"}'"
-        },
-        "confirm": {
-          "description": "Pass 'true' to commit the change. Omit (or pass anything else) to get a dry-run preview of exactly what would be written — no data is changed.",
-          "type": "string"
         }
       },
       "required": [

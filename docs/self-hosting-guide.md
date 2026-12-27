@@ -313,6 +313,9 @@ registerTools(server, await availableTools(appEnv), {
       // Your extra field-name patterns to redact, and names to leave alone.
       redactPatterns: appEnv.REDACT_PATTERNS,
       redactSkip: appEnv.REDACT_SKIP,
+      client: {},
+      // Without an `approval` channel (src/tools/write-approval.ts) write tools
+      // only return a preview.
       // Store audit entries somewhere durable. This must not throw.
       recordAudit: async (entries) => console.log(JSON.stringify(entries)),
       // The user's Acumatica login is dead: end their session here.

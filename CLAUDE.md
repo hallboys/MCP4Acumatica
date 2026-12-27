@@ -47,11 +47,22 @@ Tool handlers, the Acumatica HTTP client, config, and caching are decoupled from
 
 This design allows future self-hosted adapters (Node.js + Redis/SQLite) to reuse all tool handlers without modification. See `docs/self-hosting-guide.md`.
 
-### MCP 2026-07-28 path (stage 3 of `docs/mcp-2-plan.md`, off by default)
+### MCP 2026-07-28 path (stages 3 and 4 of `docs/mcp-2-plan.md`, off by default)
 
 `mcpApiHandler` in `src/index.ts` sends a request to `handleMcp2026()` (`src/mcp-2026.ts`) when `MCP_2026_ENABLED` is on **and** `isLegacyRequest()` (SDK v2) says it is not a 2025-era request; everything else goes to `McpAgent` as before. With the switch off the body is never read. Rules for this path:
 - **No session, no DO.** A new SDK v2 `McpServer` per request. The user comes from `ctx.props` (set by OAuthProvider); no username → 401. Never keep a user, a server or a pending promise in module scope: isolates are shared, and Workers forbids one request waiting on another's I/O. Only finished settings values are cached (`settingsCache`, 60 s), and never after a failed read: a KV failure would otherwise drop the admin's redaction patterns for every user of the isolate. It uses the last good settings, or refuses the request.
-- **Write tools are filtered out**, whatever `writes_enabled` says, until stage 4 adds human approval.
+- **A person approves every write (stage 4).** The model cannot approve its own; `confirm` is gone. `runWriter()` returns an `ApprovalRequest` (current → new values), `src/mcp-2026-approval.ts` turns it into an `input_required` reply with a signed state (one-time id, tool, payload hash; bound to the user; 5 minutes; key derived from `COOKIE_ENCRYPTION_KEY` with its own label), and the client repeats the call with the answer. `AuditLog.settleApproval()` marks the id used **and** stores the `approved` entry before the PUT; if it fails, no write. Any answer uses up the id, and a failed write needs a new approval. Between answer and `settle` the record is read again; the state carries a keyed hash of the unredacted question (`fingerprint()`), and a difference refuses the write. Rules to keep:
+  - No `context.approval` → preview only. That covers the session path, clients without form elicitation, and deployments without `AUDIT_LOG`. So **nothing can write while `MCP_2026_ENABLED` is off**.
+  - The question must match what is PUT: values go through `show()` (escapes line breaks and invisible characters) and `validateWriterPayload()` refuses objects where a plain value belongs (`{"value": …}` would otherwise pass through `wrapFields()` undescribed).
+  - Values are compared before redaction and hidden only for display; a payload containing `[REDACTED` is refused, or a placeholder the model read would overwrite the real value.
+  - A field missing from the record is shown as "(current value unknown)", never as empty. Acumatica sends an empty field as `{}`. A new writer's `allowedFields`, `nestedAllowedFields` (keyed by path, e.g. `MainContact.Address`) and `expand` must be checked against `swagger.json`: the first version listed address fields that do not exist.
+  - Any reply that a repeat of a *successful* write can also get (`already_used`, `expired`, unclear PUT result) must say the record may have been saved. "Nothing was written, call again" there creates duplicates.
+  - An error reply to a write is never quoted whole: `put()` takes only the reasons from it and removes hidden values with `hideValues()` before anything is logged.
+  - `AcumaticaClient` reports a connection that breaks during a write as `AcumaticaApiError` with status 0; every other error type means nothing was sent (`failed` / `not_sent`).
+  - `executeTool()` does not redact the question: the person must see what they approve. `runWriter()` redacts the values it read from Acumatica itself.
+  - `runWriter()` reads its settings straight from the store, not with `getConfig()`, which would answer a KV failure with the environment value and could override an admin who turned writes off.
+  - State is verified in `answer()`, not in the SDK's `requestState.verify` hook, so refusals are audited and explained.
+  - The server trusts the client to have really asked someone.
 - **Same tools and wrapper** as the session path (`availableTools()`, `executeTool()`). `test/mcp-2026.test.ts` compares its tool list with the snapshot.
 - **Audit** goes to `AUDIT_LOG`, falling back to a direct R2 write (there is no session buffer). Calls are passed to `ctx.waitUntil()` so a client that disconnects does not lose the entry.
 - **Its console output reaches Logpush** (Worker level, unlike a DO), so it can be stored for good. A log line that is also audited must carry the same `entryId` (the viewer shows one), and anything logged must be scrubbed like the audit trail.
@@ -147,6 +158,7 @@ Old Entra-related secrets (`ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `ENTRA_TENA
 src/
 ├── index.ts                       # Entry point — OAuthProvider + AcumaticaMcpServer (McpAgent DO); re-exports TokenManager, AuditLog
 ├── mcp-2026.ts                    # MCP protocol 2026-07-28 path: no session, SDK v2, off unless MCP_2026_ENABLED
+├── mcp-2026-approval.ts           # approvalChannel()/askForApproval() — signed state + form for approving a write
 ├── token-manager.ts               # TokenManager DO — per-user token-refresh serializer (TOKEN_MANAGER binding)
 ├── audit-log.ts                   # AuditLog DO — per-user audit log buffer → R2 (AUDIT_LOG binding, optional)
 ├── auth/
@@ -197,7 +209,8 @@ src/
 │   ├── register-tools.ts          # registerTools() — catalog → SDK v1 McpServer; hides writers when writes are off
 │   ├── getter-registry.ts         # 38 per-entity `acumatica_get_*` tools as data (GETTER_TOOLS) + runGetter
 │   ├── getter-errors.ts           # endpointAware404Message() — endpoint-aware 404 re-messaging (import-free leaf, unit-tested)
-│   ├── writer-registry.ts         # write tools as data (WRITER_TOOLS) + runWriter (kill-switch, dry-run gate, allowlist, PUT, audit sink)
+│   ├── writer-registry.ts         # write tools as data (WRITER_TOOLS) + runWriter (kill-switch, allowlist, approval, PUT, audit)
+│   ├── write-approval.ts          # ApprovalChannel/ApprovalRequest, describeWrite() — approval rules without an SDK
 │   ├── tool-annotations.ts        # annotationsFor()/titleFromName()/writesEnabled() — central MCP annotation policy (import-free leaf, unit-tested)
 │   ├── writer-validation.ts       # validateWriterPayload() — size/JSON/type + top-level & nested allowlist (import-free leaf, unit-tested)
 │   ├── entity-list.ts             # acumatica_list_entities (Utility)
@@ -227,7 +240,8 @@ test/                              # Node built-in test runner (node --test, TS 
 ├── tool-runs.test.ts              # real catalog tools through executeTool() against a fake Acumatica
 ├── app-env.test.ts                # buildAppEnv carries every AppEnv setting and guard variable
 ├── gi-registry-build.test.ts      # shared GI registry memo: expiry, per-user build failure, stale registry kept
-├── mcp-2026.test.ts               # 2026-07-28 path: switch, routing, no writers, identity, audit, re-auth, settings cache
+├── mcp-2026.test.ts               # 2026-07-28 path: switch, routing, identity, audit, re-auth, settings cache
+├── write-approval.test.ts         # approval flow end to end: misuse, replays, expiry, audit steps, what the person sees
 ├── call-tool.test.ts              # executeTool: redaction, audit entries, re-auth order, rate-limit envelope
 ├── helpers/resolve-ts.ts          # lets a test load modules with extensionless imports (import it first, then import() the module)
 ├── tool-annotations.test.ts       # annotation policy (read-only default, writer destructive/non-idempotent, clear_cache, titles)
@@ -533,7 +547,7 @@ When the user says **"close session"**, perform all of the following:
 - [x] `runGetter` empty-string guard for required path-segment params
 
 ### High Priority — Features
-- [~] Add write tools: Create/update Sales Orders, Customers, Vendors (per project brief Phase 2) — write-tool infrastructure (`WRITER_TOOLS` registry + `runWriter`, kill-switch, dry-run gate, top-level & nested allowlist, R2-persisted mutation audit) + first tool `acumatica_create_or_update_customer` landed 0.40.0; Vendor / SalesOrder are one registry entry each
+- [~] Add write tools: Create/update Sales Orders, Customers, Vendors (per project brief Phase 2) — write-tool infrastructure (`WRITER_TOOLS` registry + `runWriter`, kill-switch, human approval, top-level & nested allowlist, R2-persisted mutation audit) + first tool `acumatica_create_or_update_customer` landed 0.40.0; Vendor / SalesOrder are one registry entry each
 - [ ] Add action tools: Release Invoice, Confirm Shipment (per project brief Phase 3)
 - [x] Transparent re-auth when refresh token expires — `ReauthRequiredError` revokes the MCP grant so the client silently re-runs OAuth instead of a manual disconnect/reconnect (0.32.0)
 

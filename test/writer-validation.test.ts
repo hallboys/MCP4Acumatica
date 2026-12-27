@@ -13,7 +13,8 @@ import { validateWriterPayload } from "../src/tools/writer-validation.ts";
 
 const ALLOWED: readonly string[] = ["CustomerName", "CustomerClass", "Status", "Email", "Phone1", "MainContact"];
 const NESTED: Readonly<Record<string, readonly string[]>> = {
-  MainContact: ["Email", "Phone1", "Address1", "City", "State", "PostalCode", "Country"],
+  MainContact: ["Email", "Phone1", "City", "Address"],
+  "MainContact.Address": ["City", "State"],
 };
 const MAX = 8_000;
 
@@ -34,7 +35,7 @@ test("valid payload with a subset of allowed fields returns ok", () => {
 
 test("valid payload with all allowed fields returns ok", () => {
   const payload = { CustomerName: "X", CustomerClass: "DEFAULT", Status: "Active", Email: "a@b.com", Phone1: "555", MainContact: {} };
-  const result = validateWriterPayload(JSON.stringify(payload), ALLOWED, MAX);
+  const result = validateWriterPayload(JSON.stringify(payload), ALLOWED, MAX, NESTED);
   assert.ok(result.ok);
 });
 
@@ -46,22 +47,11 @@ test("empty object payload is valid (no required fields at this layer)", () => {
 
 // ── Size cap ──────────────────────────────────────────────────────────────────
 
-test("payload at exactly maxChars is accepted", () => {
-  // Build a string that is exactly maxChars long
-  const base = '{"CustomerName":"';
-  const padding = "A".repeat(MAX - base.length - 2); // 2 for closing `"}`
-  const payload = base + padding + '"}';
+test("payload at exactly maxChars is accepted, one more is rejected", () => {
+  const payload = '{"CustomerName":"A"' + " ".repeat(MAX - 20) + "}";
   assert.strictEqual(payload.length, MAX);
-  const result = validateWriterPayload(payload, ALLOWED, MAX);
-  assert.ok(result.ok);
-});
-
-test("payload one char over maxChars is rejected", () => {
-  const base = '{"CustomerName":"';
-  const padding = "A".repeat(MAX - base.length - 2 + 1);
-  const payload = base + padding + '"}';
-  assert.strictEqual(payload.length, MAX + 1);
-  const result = validateWriterPayload(payload, ALLOWED, MAX);
+  assert.ok(validateWriterPayload(payload, ALLOWED, MAX).ok);
+  const result = validateWriterPayload(payload + " ", ALLOWED, MAX);
   assert.ok(!result.ok);
   if (!result.ok) assert.match(result.error, /too long/);
 });
@@ -213,11 +203,47 @@ test("nested allowlist is only checked when the sub-entity is supplied", () => {
   assert.ok(result.ok);
 });
 
-test("without a nested allowlist, inner fields are not validated (back-compat)", () => {
-  const result = validateWriterPayload(
-    JSON.stringify({ MainContact: { anything: "goes" } }),
-    ALLOWED,
-    MAX
-  );
-  assert.ok(result.ok);
+test("an object or array where a plain value belongs is rejected", () => {
+  // {"value": ...} is Acumatica's own wire format and would pass through unchecked.
+  for (const payload of [
+    { MainContact: { Email: { value: "a@b.com" } } },
+    { Status: { value: "Active" } },
+    { Status: ["Active"] },
+  ]) {
+    const result = validateWriterPayload(JSON.stringify(payload), ALLOWED, MAX, NESTED);
+    assert.ok(!result.ok, JSON.stringify(payload));
+    if (!result.ok) assert.match(result.error, /must be a plain value/);
+  }
+  assert.ok(!validateWriterPayload('{"MainContact":{"any":"thing"}}', ALLOWED, MAX).ok);
+});
+
+test("null, numbers and booleans are plain values", () => {
+  const payload = { CustomerName: null, Status: true, Phone1: 5, MainContact: { Email: null } };
+  assert.ok(validateWriterPayload(JSON.stringify(payload), ALLOWED, MAX, NESTED).ok);
+});
+
+test("a deeper object is checked against its own list", () => {
+  const check = (address: unknown) =>
+    validateWriterPayload(JSON.stringify({ MainContact: { Address: address } }), ALLOWED, MAX, NESTED);
+  assert.ok(check({ City: "Macon" }).ok);
+  for (const [address, message] of [
+    [{ Zip: "1" }, /'MainContact\.Address' contains disallowed nested field\(s\): Zip/],
+    ["Macon", /'MainContact\.Address' must be a JSON object/],
+    [{ City: { value: "Macon" } }, /'MainContact\.Address\.City' must be a plain value/],
+  ] as const) {
+    const result = check(address);
+    assert.ok(!result.ok);
+    if (!result.ok) assert.match(result.error, message);
+  }
+});
+
+test("overlong values and redaction placeholders are rejected at any depth", () => {
+  const long = { MainContact: { Address: { City: "x".repeat(256) } } };
+  const hidden = { MainContact: { Email: "[REDACTED]" } };
+  for (const [payload, message] of [[long, /City' is too long/], [hidden, /Email' contains a redaction placeholder/]] as const) {
+    const result = validateWriterPayload(JSON.stringify(payload), ALLOWED, MAX, NESTED);
+    assert.ok(!result.ok);
+    if (!result.ok) assert.match(result.error, message);
+  }
+  assert.ok(validateWriterPayload(JSON.stringify({ CustomerName: "x".repeat(255) }), ALLOWED, MAX).ok);
 });

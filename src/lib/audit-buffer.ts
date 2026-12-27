@@ -43,6 +43,9 @@ export const MAX_ENTRY_CHARS = 32_000;
 
 const ENTRY_PREFIX = "entry:";
 const SEQ_KEY = "next_seq";
+const USED_PREFIX = "used:";
+/** How long a used approval id is remembered; must exceed an approval's lifetime (5 minutes). */
+export const USED_ID_TTL_MS = 60 * 60_000;
 /** Durable Object storage accepts at most 128 keys per put/delete call. */
 const MAX_KEYS_PER_CALL = 128;
 
@@ -93,6 +96,8 @@ export class AuditBuffer {
   /** Makes file names unique across buffers; the Durable Object's id. */
   private readonly id: string;
   private readonly now: () => number;
+  /** Ids that appendOnce() is storing right now. */
+  private readonly settling = new Set<string>();
 
   constructor(
     storage: AuditStorage,
@@ -129,6 +134,38 @@ export class AuditBuffer {
     if ((await this.storage.getAlarm()) === null) {
       await this.storage.setAlarm(at + FLUSH_DELAY_MS);
     }
+  }
+
+  /**
+   * Store entries once per id: true the first time, false (and nothing stored)
+   * if the id was used before. The id is marked first, so if storing the
+   * entries fails the id stays used and the caller must not go ahead.
+   *
+   * Two calls with the same id cannot both get true: the second is turned away
+   * while the first is still running, and by the stored mark after that.
+   */
+  async appendOnce(id: string, entries: Record<string, unknown>[]): Promise<boolean> {
+    if (this.settling.has(id)) return false;
+    this.settling.add(id);
+    try {
+      const key = USED_PREFIX + id;
+      if ((await this.storage.get(key)) !== undefined) return false;
+      await this.storage.put({ [key]: this.now() });
+      await this.append(entries);
+    } finally {
+      this.settling.delete(id);
+    }
+    await this.forgetOldIds().catch((err) => {
+      // Everything is stored; the next call cleans up.
+      console.error(JSON.stringify({ level: "error", type: "used_id_cleanup_failed", error: String(err) }));
+    });
+    return true;
+  }
+
+  private async forgetOldIds(): Promise<void> {
+    const used = await this.storage.list<number>({ prefix: USED_PREFIX, limit: MAX_KEYS_PER_CALL });
+    const expired = [...used].filter(([, at]) => at < this.now() - USED_ID_TTL_MS).map(([k]) => k);
+    if (expired.length > 0) await this.storage.delete(expired);
   }
 
   /**

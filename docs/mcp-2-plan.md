@@ -1,6 +1,6 @@
 # Plan: MCP 2.0 (protocol 2026-07-28)
 
-Status: **Stages 1 to 3 built and tested locally, not deployed.** Approved through stage 4; stages 5 and 6
+Status: **Stages 1 to 4 built and tested locally, not deployed.** Stages 5 and 6
 wait for client evidence. Written 2026-12-26 against `agents` 0.38.1 and
 `@modelcontextprotocol/server` 2.6.0. The riskiest parts were prototyped locally (section 2).
 
@@ -118,7 +118,7 @@ today's path, which gives an off switch that needs no code rollback.
   Durable Object.
 - **Re-auth.** On `ReauthRequiredError`, revoke grants through `env.OAUTH_PROVIDER`, which is present
   on this path. Test this against a really expired login.
-- **Write tools** are not registered on the 2.0 path until stage 4.
+- **Write tools** are not registered on the 2.0 path until stage 4 (done there).
 - **Tool-list caching** starts at `ttlMs: 0`. Raise it only after checking that turning writes off
   hides the tools promptly.
 - Record the protocol version and client name in each audit entry. Stages 5 and 6 depend on it.
@@ -159,6 +159,29 @@ refresh, overlapping calls and a forced re-auth, followed by a quiet week in pro
   `claude -p` cannot ask.
 - **Limit:** the server trusts the client to have really asked the person. Signing stops changed,
   copied or repeated approvals; it cannot prove a human clicked.
+
+**Built, and what the local run showed.** The official SDK client approved, declined and had a write
+refused by a fake Acumatica, through the real worker. Eight simultaneous repeats of one approval
+wrote once. Every misuse case is a unit test (`test/write-approval.test.ts`). Choices made while
+building:
+- The `confirm` argument is gone. The session path is preview only too, so **no client can write
+  while `MCP_2026_ENABLED` is off**.
+- The question shows current and new values. If the current record cannot be read, nobody is asked.
+- The used id and the `approved` entry are stored together in `AuditLog`, in one call. This adds a
+  method, not a class, so the rollback rule is not affected. Without the binding: preview only.
+- Any answer uses up the question, so a "no" cannot later be turned into a "yes".
+- The record is read again just before the write. If it changed, or someone created it meanwhile, the
+  person is asked again. A gap of one request remains between that read and the write.
+- A repeated or expired approval, and a write with no clear answer, say that the record may already
+  have been saved, so that the model does not create it twice.
+- The customer tool's address fields did not exist in the API and were corrected from the endpoint's
+  description. **They have not been tried against a real Acumatica.**
+- Values are shown with invisible characters escaped, and objects are refused where a plain value
+  belongs, so the question cannot show something other than what is written.
+
+**Still to test on the test worker:** how Claude displays the question, a real write including an
+address, a customer ID that Acumatica displays with a mask (it must come back as it was sent, or the
+write is refused), and what a refused write's reply looks like.
 
 **Done when:** every misuse case from the prototype is an automated test, and a person has approved
 and declined a real write in Claude against the test tenant.
@@ -209,10 +232,7 @@ first. Do not combine it with any stage above.
 
 ## 8. Decisions
 
-**Made:** the audit log gets its own Durable Object, and the work goes through stage 4.
+**Made:** the audit log gets its own Durable Object, the work goes through stage 4, and clients that
+cannot ask a person get a preview only.
 
-**Open, needed before stage 4 is built:**
-
-1. **Clients that cannot ask a person:** preview only (recommended), or keep today's
-   model-confirmed writes for them? Preview only means writes stop working from those clients.
-2. **Which clients are in use** besides Claude? This sets the test list.
+**Open:** which clients are in use besides Claude? This sets the test list.

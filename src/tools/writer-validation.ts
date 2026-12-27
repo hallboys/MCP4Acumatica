@@ -11,6 +11,9 @@ export type ValidationOk = { ok: true; data: Record<string, unknown> };
 export type ValidationErr = { ok: false; error: string };
 export type ValidationResult = ValidationOk | ValidationErr;
 
+/** Longer than any field these tools write; keeps the question a person approves readable. */
+const VALUE_MAX_CHARS = 255;
+
 /**
  * Validate a raw JSON-string payload for a write tool.
  *
@@ -18,21 +21,20 @@ export type ValidationResult = ValidationOk | ValidationErr;
  * 1. Size cap — rejects payloads over maxChars characters.
  * 2. JSON parse — rejects malformed JSON.
  * 3. Type check — rejects non-object values (arrays, primitives, null).
- * 4. Field allowlist — rejects any top-level key not in allowedFields.
- * 5. Nested allowlist — for each top-level key that has a nested allowlist,
- *    the value must be a plain object and every inner key must be allowed.
+ * 4. Fields — see checkFields().
+ *
+ * `nestedAllowedFields` is keyed by path: "MainContact", "MainContact.Address".
  *
  * Returns `{ ok: true, data }` on success or `{ ok: false, error }` on the
  * first failure. The caller is responsible for the writes-enabled kill-switch
- * and the dry-run gate (both require async context or runtime state).
+ * and the user's approval (both require async context or runtime state).
  */
 export function validateWriterPayload(
   payload: string,
   allowedFields: readonly string[],
   maxChars: number,
-  nestedAllowedFields?: Readonly<Record<string, readonly string[]>>
+  nestedAllowedFields: Readonly<Record<string, readonly string[]>> = {}
 ): ValidationResult {
-  // 1. Size cap
   if (payload.length > maxChars) {
     return {
       ok: false,
@@ -40,7 +42,6 @@ export function validateWriterPayload(
     };
   }
 
-  // 2. JSON parse
   let parsed: unknown;
   try {
     parsed = JSON.parse(payload);
@@ -48,52 +49,58 @@ export function validateWriterPayload(
     return { ok: false, error: "payload must be valid JSON." };
   }
 
-  // 3. Type check
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     return {
       ok: false,
       error: "payload must be a JSON object (not an array or primitive).",
     };
   }
-  const payloadObj = parsed as Record<string, unknown>;
 
-  // 4. Field allowlist
-  const disallowed = Object.keys(payloadObj).filter(
-    (k) => !(allowedFields as readonly string[]).includes(k)
-  );
+  const error = checkFields(parsed, allowedFields, nestedAllowedFields, "");
+  return error ? { ok: false, error } : { ok: true, data: parsed };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Every field must be allowed. A field with its own allowlist must be an object
+ * and is checked the same way; any other must be a plain value, because an
+ * object there would reach Acumatica unchecked and undescribed.
+ */
+function checkFields(
+  data: Record<string, unknown>,
+  allowed: readonly string[],
+  nested: Readonly<Record<string, readonly string[]>>,
+  parent: string
+): string | undefined {
+  const disallowed = Object.keys(data).filter((key) => !allowed.includes(key));
   if (disallowed.length > 0) {
-    return {
-      ok: false,
-      error:
-        `Payload contains disallowed field(s): ${disallowed.join(", ")}. ` +
-        `Allowed fields: ${allowedFields.join(", ")}.`,
-    };
+    return parent
+      ? `Field '${parent}' contains disallowed nested field(s): ${disallowed.join(", ")}. ` +
+          `Allowed nested fields for '${parent}': ${allowed.join(", ")}.`
+      : `Payload contains disallowed field(s): ${disallowed.join(", ")}. ` +
+          `Allowed fields: ${allowed.join(", ")}.`;
   }
 
-  // 5. Nested allowlist — validate inner keys of sub-entity objects.
-  if (nestedAllowedFields) {
-    for (const [key, innerAllowed] of Object.entries(nestedAllowedFields)) {
-      const value = payloadObj[key];
-      if (value === undefined) continue; // sub-entity not supplied — nothing to check
-      if (value === null || typeof value !== "object" || Array.isArray(value)) {
-        return {
-          ok: false,
-          error: `Field '${key}' must be a JSON object with nested fields (not an array or primitive).`,
-        };
+  for (const [key, value] of Object.entries(data)) {
+    const path = parent ? `${parent}.${key}` : key;
+    const inner = nested[path];
+    if (inner) {
+      if (!isPlainObject(value)) {
+        return `Field '${path}' must be a JSON object with nested fields (not an array or primitive).`;
       }
-      const innerDisallowed = Object.keys(value as Record<string, unknown>).filter(
-        (k) => !(innerAllowed as readonly string[]).includes(k)
-      );
-      if (innerDisallowed.length > 0) {
-        return {
-          ok: false,
-          error:
-            `Field '${key}' contains disallowed nested field(s): ${innerDisallowed.join(", ")}. ` +
-            `Allowed nested fields for '${key}': ${innerAllowed.join(", ")}.`,
-        };
-      }
+      const error = checkFields(value, inner, nested, path);
+      if (error) return error;
+    } else if (value !== null && typeof value === "object") {
+      return `Field '${path}' must be a plain value (not an object or array).`;
+    } else if (typeof value === "string" && value.length > VALUE_MAX_CHARS) {
+      return `Field '${path}' is too long (${value.length} chars, max ${VALUE_MAX_CHARS}).`;
+    } else if (typeof value === "string" && /\[REDACTED/i.test(value)) {
+      // Read from a redacted reply; writing it back would destroy the real value.
+      return `Field '${path}' contains a redaction placeholder, not the real value. Leave the field out, or ask the user for the value.`;
     }
   }
-
-  return { ok: true, data: payloadObj };
+  return undefined;
 }
