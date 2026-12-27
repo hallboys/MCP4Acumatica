@@ -150,7 +150,7 @@ export interface MutationEntry {
  * `console.log` only reaches `wrangler tail`; Logpush does not capture DO
  * traces (that's why `writeLogsToR2` exists). So this returns the log record
  * it emitted, letting the DO also buffer it to R2 for the durable audit trail
- * / admin console — the same split used for `tool_invocation` in index.ts.
+ * / admin console — the same split used for `tool_invocation` in call-tool.ts.
  */
 export function logMutation(entry: MutationEntry): Record<string, unknown> {
   const record = {

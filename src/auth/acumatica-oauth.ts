@@ -13,7 +13,7 @@ export const USER_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
  * Thrown when the user's Acumatica authorization is permanently gone and the
  * only recovery is a fresh login: no stored token, no refresh token, or a 4xx
  * from IdentityServer (rotated/expired/revoked refresh token). The DO catches
- * this in `callTool` and revokes the user's MCP grant so the next `/mcp`
+ * this in `executeTool` and revokes the user's MCP grant so the next `/mcp`
  * request 401s and the client silently re-runs OAuth.
  *
  * A transient refresh failure (network error, IdentityServer 5xx/429) is NOT
@@ -135,7 +135,7 @@ export async function refreshAcumaticaToken(
  * IdentityServer's rotate-on-use refresh tokens.
  *
  * The provider returns a discriminated result; we map it back to a token or
- * the appropriate error so existing callers (AcumaticaClient → callTool) are
+ * the appropriate error so existing callers (AcumaticaClient → executeTool) are
  * unchanged: `reauth` → `ReauthRequiredError` (grant gets revoked), transient
  * → plain Error (user is not evicted).
  */

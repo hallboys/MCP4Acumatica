@@ -38,7 +38,7 @@ These files use `AppEnv` and `IKeyValueStore` -- no Cloudflare dependencies:
 
 | File | Purpose | Self-Host Replacement |
 |------|---------|----------------------|
-| `src/index.ts` | McpAgent DO, OAuthProvider wrapper, tool registration | New entry point using `@modelcontextprotocol/sdk` Server |
+| `src/index.ts` | McpAgent DO, OAuthProvider wrapper, session logging | New entry point using `@modelcontextprotocol/sdk` Server |
 | `src/platform/cloudflare-kv-store.ts` | Wraps KVNamespace as IKeyValueStore | Your own IKeyValueStore implementation |
 | `src/auth/acumatica-auth-handler.ts` | Acumatica OAuth flow (Hono + CF helpers) | Your own auth flow (or skip for single-tenant) |
 | `src/admin/admin-handler.ts` | Admin console web UI | Optional -- can be omitted |
@@ -285,21 +285,13 @@ Use `@modelcontextprotocol/sdk` directly (not the `agents` SDK, which requires C
 ```typescript
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { z } from "zod";
 import express from "express";
 
-// Import the shared getter registry and the utility-tool handlers.
-// These modules are fully portable — they take AppEnv (not the Cloudflare Env)
-// and never touch worker-specific bindings.
-import { GETTER_TOOLS, paramsShape, runGetter } from "./tools/getter-registry";
-import { handleListEntities } from "./tools/entity-list";
-import { handleDescribeEntity } from "./tools/entity-schema";
-import { handleRunInquiry } from "./tools/generic-inquiries";
-import {
-  handleListGenericInquiries,
-  handleDescribeInquiry,
-} from "./tools/generic-inquiry-discovery";
-import { handleClearCache } from "./tools/clear-cache";
+// The tool catalog, the call wrapper and the registration loop are portable:
+// they take AppEnv (not the Cloudflare Env) and touch no worker bindings.
+import { availableTools } from "./tools/tool-catalog";
+import { executeTool } from "./tools/call-tool";
+import { registerTools } from "./tools/register-tools";
 
 const app = express();
 app.use(express.json());
@@ -310,31 +302,23 @@ const server = new McpServer({
   version: "0.30.1",
 });
 
-// Register all 38 per-entity getter tools from the shared registry. This is
-// the same loop used in src/index.ts — adding a new single-record lookup is a
-// new entry in GETTER_TOOLS, not a new server.tool(...) block.
-for (const spec of GETTER_TOOLS) {
-  server.tool(
-    spec.name,
-    spec.description,
-    paramsShape(spec.params),
-    async (args: Record<string, string | undefined>) => {
-      try {
-        const result = await runGetter(spec, appEnv, username, args);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
-      } catch (error) {
-        return { content: [{ type: "text", text: `Error: ${(error as Error).message}` }] };
-      }
-    }
-  );
-}
-
-// Register the 6 utility/discovery tools (acumatica_list_entities,
-// acumatica_describe_entity, acumatica_run_inquiry,
-// acumatica_list_generic_inquiries, acumatica_describe_inquiry,
-// acumatica_clear_cache). Each takes AppEnv + username and ports without
-// modification — copy the corresponding server.tool(...) blocks from
-// src/index.ts (the Zod schemas and descriptions are identical).
+// Register every tool this deployment can offer. Index-backed tools are left
+// out unless `appEnv.indexStore` holds their index.
+registerTools(server, await availableTools(appEnv), {
+  writesEnabled: false,
+  run: (tool, args) =>
+    executeTool(tool, args, {
+      env: appEnv,
+      username,
+      // Your extra field-name patterns to redact, and names to leave alone.
+      redactPatterns: appEnv.REDACT_PATTERNS,
+      redactSkip: appEnv.REDACT_SKIP,
+      // Store audit entries somewhere durable. This must not throw.
+      recordAudit: async (entries) => console.log(JSON.stringify(entries)),
+      // The user's Acumatica login is dead: end their session here.
+      onReauthRequired: async () => {},
+    }),
+});
 
 // MCP endpoint
 app.post("/mcp", async (req, res) => {
@@ -418,39 +402,9 @@ They create an `AcumaticaClient(env, username)` internally, make HTTP calls to A
 
 ### Error Handling
 
-The Cloudflare deployment wraps tool calls in `callTool()` which catches `AcumaticaApiError` and `RateLimitError`, applies field redaction, and formats MCP responses. You'll want to replicate this wrapper:
+`executeTool()` (`src/tools/call-tool.ts`) wraps every tool call. It redacts sensitive fields, builds the audit entries, and turns errors into MCP text replies; a rate-limit rejection becomes a structured reply that tells the model to retry the same request after a stated wait. Run every call through it rather than calling a handler directly, or the result reaches the model unredacted and unlogged.
 
-```typescript
-import { AcumaticaApiError } from "./lib/acumatica-client";
-import { RateLimitError, rateLimitEnvelope } from "./lib/rate-limiter";
-import { redactFields } from "./lib/redact";
-
-async function callTool(fn: () => Promise<unknown>) {
-  try {
-    const result = await fn();
-    const { data, redactedFields } = redactFields(result);
-    return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
-  } catch (error) {
-    // Rate-limit rejections get a structured envelope rather than a bare error
-    // string. Given only "limit reached, retry shortly", a model typically
-    // retries instantly, rewords the request, or substitutes another tool --
-    // and may report the throttle to the user as an Acumatica outage. The
-    // envelope carries an exact `retryAfterSeconds`, states that Acumatica was
-    // never contacted, and says to retry the same request unchanged.
-    if (error instanceof RateLimitError) {
-      return {
-        content: [{ type: "text", text: JSON.stringify(rateLimitEnvelope(error), null, 2) }],
-      };
-    }
-    const message = error instanceof AcumaticaApiError ? error.message
-      : error instanceof Error ? error.message
-      : "An unexpected error occurred.";
-    return { content: [{ type: "text", text: `Error: ${message}` }] };
-  }
-}
-```
-
-Consider also emitting a `rate_limit_hit` audit entry here (`logRateLimit()` in `src/lib/logger.ts`) as the Cloudflare deployment does. Without it, throttling is indistinguishable from genuine Acumatica failures in your logs, which is the data you need to tell "the caps are too tight" from "one client is looping."
+You supply two callbacks: `recordAudit`, which stores the entries, and `onReauthRequired`, which ends the user's session when their Acumatica login can no longer be refreshed.
 
 ---
 
@@ -499,7 +453,7 @@ volumes:
 ## FAQ
 
 **Q: Do I need to copy all 36 tool files?**
-A: Yes, but they work as-is. No modifications needed. Just import them and register each tool with your MCP server using the same Zod schemas from the Cloudflare `index.ts`.
+A: Yes, but they work as-is. No modifications needed. `registerTools()` registers the whole catalog for you.
 
 **Q: Can I use only some tools?**
 A: Absolutely. Each tool file is independent. Import only what you need.

@@ -12,7 +12,14 @@
 // cannot ship unannotated: anything not explicitly listed as mutating is
 // treated as a read tool, and the unit test pins the mutating set.
 
-import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+/** MCP tool annotations, declared here so the policy depends on no SDK version. */
+export interface ToolAnnotations {
+  title: string;
+  readOnlyHint: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint: boolean;
+}
 
 /**
  * Tools that change state somewhere and therefore must NOT claim readOnlyHint.

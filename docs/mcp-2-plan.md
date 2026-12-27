@@ -1,6 +1,6 @@
 # Plan: MCP 2.0 (protocol 2026-07-28)
 
-Status: **Stage 1 built and tested locally, not deployed.** Approved through stage 4; stages 5 and 6
+Status: **Stages 1 and 2 built and tested locally, not deployed.** Approved through stage 4; stages 5 and 6
 wait for client evidence. Written 2026-12-26 against `agents` 0.38.1 and
 `@modelcontextprotocol/server` 2.6.0. The riskiest parts were prototyped locally (section 2).
 
@@ -99,7 +99,8 @@ A refactor with no behaviour change.
 - Replace the SDK v1 type import in `src/tools/tool-annotations.ts` with a local type.
 
 **Done when:** a saved `tools/list` snapshot (names, descriptions, schemas, annotations) is identical
-before and after.
+before and after. **Result:** the list of 51 tools, 123 replies and 118 audit entries from a local run
+against a fake Acumatica were identical. The snapshot is now a unit test.
 
 ### Stage 3: serve 2.0 beside the current path
 Behind a new variable, `MCP_2026_ENABLED`, **off by default**. With it off, requests take exactly

@@ -71,7 +71,10 @@ export interface ISchemaSearch {
 export class KeywordSchemaSearch implements ISchemaSearch {
   private byLowerName: Map<string, string>; // lowercased -> canonical entity name
 
-  constructor(private index: SchemaIndex) {
+  private index: SchemaIndex;
+
+  constructor(index: SchemaIndex) {
+    this.index = index;
     this.byLowerName = new Map(
       Object.keys(index.entities).map((n) => [n.toLowerCase(), n])
     );

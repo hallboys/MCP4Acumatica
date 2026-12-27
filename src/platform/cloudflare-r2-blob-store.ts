@@ -8,7 +8,11 @@ import type { IBlobStore } from "../lib/blob-store";
  * Used for the schema-knowledge indexes (see src/lib/index-store.ts).
  */
 export class CloudflareR2BlobStore implements IBlobStore {
-  constructor(private bucket: R2Bucket) {}
+  private bucket: R2Bucket;
+
+  constructor(bucket: R2Bucket) {
+    this.bucket = bucket;
+  }
 
   async get(key: string): Promise<string | null> {
     const obj = await this.bucket.get(key);

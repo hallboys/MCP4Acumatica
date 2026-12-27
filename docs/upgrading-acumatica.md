@@ -283,8 +283,9 @@ entity is queried often enough to deserve a first-class, well-described tool. Ex
 entities (from a customization or a custom Web Service Endpoint) are added the exact same way.
 
 A getter is a data entry in `GETTER_TOOLS` (`src/tools/getter-registry.ts`) — no handler file,
-no `server.tool(...)` block. `src/index.ts` loops the registry and wires each entry through the
-shared `runGetter()` handler. To add one:
+no `server.tool(...)` block. `src/tools/tool-catalog.ts` wires each entry through the shared
+`runGetter()` handler. `npm test` compares the tool list with a saved copy, so finish with
+`UPDATE_SNAPSHOTS=1 npm test` and review the diff of `test/snapshots/tools-list.json`. To add one:
 
 1. **Confirm the entity name and its key fields.** Run `acumatica_describe_entity` (or
    `acumatica_search_schema`) against the live instance. The entity name is the first path

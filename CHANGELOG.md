@@ -10,7 +10,10 @@ prefix tracks the targeted Acumatica release, 2025 R2).
 - **Audit logging moved out of the MCP session object into its own per-user Durable Object, `AuditLog`** (binding `AUDIT_LOG`). Entries are saved durably before a tool call returns and written to R2 about 15 seconds later, in the same `do-logs/` layout, so the admin log viewer is unchanged. If R2 is unavailable the object keeps retrying every 30 seconds. A tool call waits at most 2.5 seconds for the object, then uses the session buffer. This is stage 1 of `docs/mcp-2-plan.md` and does not change any tool or the MCP protocol.
 - **Existing deployments: nothing breaks if you do nothing.** Without the new binding, logging keeps using the session object as before. To adopt it, copy the `AUDIT_LOG` binding and the `AuditLog` migration entry (use your next unused tag) from the tracked `wrangler.jsonc`. Cloudflare does not allow a rollback past a deploy that adds a Durable Object class, so on a deployment you may need to roll back, deploy the release that only adds the class first, then the one that uses it.
 
+- Internal: tool definitions and the per-call wrapper (redaction, audit, rate-limit reply, re-authorization) moved out of `src/index.ts` into `src/tools/tool-catalog.ts`, `call-tool.ts` and `register-tools.ts`, so a second way of serving the tools can share them. This is stage 2 of `docs/mcp-2-plan.md`. Tool names, descriptions, arguments, annotations and replies are unchanged.
+
 ### Added
+- Tests that compare the full `tools/list` reply with a saved copy (`test/snapshots/tools-list.json`) and cover the per-call wrapper.
 - Preflight row "Audit log object" shows whether `AUDIT_LOG` is bound.
 - Every audit entry stored in R2 has an `entryId`. If the object saves an entry but replies too late, a second copy is stored; the log viewer shows entries with the same id once.
 
