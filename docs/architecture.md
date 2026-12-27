@@ -111,6 +111,8 @@ A second Durable Object, **`TokenManager`** (binding `TOKEN_MANAGER`), owns each
 
 A third Durable Object, **`AuditLog`** (binding `AUDIT_LOG`, optional), buffers each user's audit entries, also keyed by `idFromName(username)`. A tool call hands over its entries and waits until they are in the object's own storage; an alarm then writes them to R2 in batches, about 15 seconds after the first pending entry. An entry is deleted only after its R2 write succeeded, a repeated write reuses the same file name, and a failed write is retried every 30 seconds for as long as the outage lasts. If the binding is missing, or the object fails or takes longer than 2.5 seconds, the session object buffers the entries itself. A late save can then leave two copies, which share an `entryId`; the log viewer shows them once. The logic is in `src/lib/audit-buffer.ts` and `src/lib/audit-delivery.ts`, which have no Cloudflare imports.
 
+**MCP 2026-07-28 (optional, off by default).** With `MCP_2026_ENABLED` set to `"true"`, requests that use protocol version 2026-07-28 are served by `src/mcp-2026.ts` instead of the session object. Each request gets its own server instance and no session is kept. Tools, redaction, audit and sign-in are shared with the session path. Differences: write tools are not offered, admin settings are re-read at most once a minute, the concurrency limit counts per Worker isolate, and browser requests from another website are refused. Clients using older protocol versions are unaffected. See `docs/mcp-2-plan.md`.
+
 ### 4. AcumaticaClient
 
 HTTP client for the Acumatica contract-based REST API. Features:
@@ -364,6 +366,7 @@ Cloudflare Logpush captures Workers Trace Events and writes NDJSON files to an R
 - **Setup:** `logpush: true` in `wrangler.jsonc` + Logpush job configured in Cloudflare dashboard
 - **R2 bucket:** `mcp4acumatica-logs` (binding: `mcp4acumatica_logs`)
 - **Format:** Gzipped NDJSON. Our structured `console.log()` output is nested inside Logpush's `Logs[].Message[]` array.
+- **Contents:** Logpush sees the Worker, not Durable Objects, so tool-call log lines reach it only from the 2026-07-28 path. The audit trail is written to the same bucket by the server itself; entries present in both share an `entryId` and are shown once.
 - **Querying:** The admin log viewer lists R2 objects by upload date, reads and decompresses them, extracts our structured log entries, and applies filters.
 
 ### Runtime Config (KV-Backed)
@@ -373,7 +376,7 @@ Settings can be changed without redeploying via the admin console or direct KV w
 - Config keys stored in KV with `config:` prefix (e.g., `config:acumatica_max_records`)
 - `getConfig(store, key, envFallback)` reads KV first, falls back to env var
 - The DO reads config in `init()` and stores resolved values as instance properties
-- Changes take effect when the DO instance recycles (idle eviction, typically within minutes)
+- Changes take effect when the DO instance recycles (idle eviction, typically within minutes); on the 2026-07-28 path, within about two minutes
 
 ---
 
@@ -483,6 +486,7 @@ Complex types (`z.record()`, `z.unknown()`, `z.number()`) cause MCP SDK JSON Sch
 src/
 ├── index.ts                       # Entry point: OAuthProvider + McpAgent DO; re-exports TokenManager, AuditLog
 ├── token-manager.ts               # TokenManager DO — per-user token-refresh serializer
+├── mcp-2026.ts                    # MCP protocol 2026-07-28 path (no session, off by default)
 ├── audit-log.ts                   # AuditLog DO — per-user audit log buffer → R2
 ├── admin/
 │   └── admin-handler.ts           # Admin console: auth, settings, log viewer, preflight

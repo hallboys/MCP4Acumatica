@@ -20,14 +20,17 @@ const cache = new Map<string, unknown>();
 
 export async function loadIndex<T>(env: AppEnv, name: string): Promise<T | null> {
   if (cache.has(name)) return cache.get(name) as T | null;
+  let raw: string | null;
+  try {
+    raw = env.indexStore ? await env.indexStore.get(name) : null;
+  } catch {
+    return null; // storage failure, not an answer: try again on the next call
+  }
   let parsed: T | null = null;
-  if (env.indexStore) {
-    try {
-      const raw = await env.indexStore.get(name);
-      if (raw !== null) parsed = JSON.parse(raw) as T;
-    } catch {
-      parsed = null; // unreadable / malformed index → treat as absent
-    }
+  try {
+    if (raw !== null) parsed = JSON.parse(raw) as T;
+  } catch {
+    // malformed index → treat as absent
   }
   cache.set(name, parsed);
   return parsed;

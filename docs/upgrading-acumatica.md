@@ -336,7 +336,7 @@ The release tag prefix tracks the **targeted Acumatica release**: `25R2-X.Y.Z`. 
 - `CLAUDE.md` — Project Overview (Current tag), Architecture diagram ("Acumatica 25R2 SaaS")
 - `README.md` — intro ("Acumatica ERP 2025 R2"), Architecture diagram, prerequisites
 - `docs/architecture.md`, `docs/tool-reference.md`
-- `package.json` `version`, `src/index.ts` McpServer version, `src/docs/docs-handler.ts`
+- `package.json` `version`, `src/lib/server-info.ts`, `src/docs/docs-handler.ts`
   nav brand
 - `CHANGELOG.md` — new entry
 

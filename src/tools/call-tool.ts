@@ -9,7 +9,7 @@ import type { ToolDefinition } from "./tool-catalog";
 import { ReauthRequiredError } from "../auth/acumatica-oauth.ts";
 import { logError, logRateLimit, logRedaction } from "../lib/logger.ts";
 import { RateLimitError, rateLimitEnvelope } from "../lib/rate-limiter.ts";
-import { redactFields, redactParamsForLog } from "../lib/redact.ts";
+import { redactFields, redactParamsForLog, scrubText } from "../lib/redact.ts";
 
 /** Who is calling, and how this way of serving handles logging and re-auth. */
 export interface ToolSession {
@@ -22,13 +22,33 @@ export interface ToolSession {
    */
   redactPatterns: string | undefined;
   redactSkip: string | undefined;
+  client: ToolClient;
   /** Store audit entries durably. Must not throw. */
   recordAudit: (entries: Record<string, unknown>[]) => Promise<void>;
   /** The caller's Acumatica login is dead: make their client sign in again. */
   onReauthRequired: () => Promise<void>;
 }
 
+/** The calling MCP client, as it described itself. For the audit trail only. */
+export interface ToolClient {
+  protocolVersion?: string;
+  clientName?: string;
+  clientVersion?: string;
+}
+
+/** Pick loggable client details out of untrusted values. */
+export function describeClient(protocolVersion: unknown, info: unknown): ToolClient {
+  const text = (value: unknown) => (typeof value === "string" && value ? value.slice(0, 100) : undefined);
+  const { name, version } = (info ?? {}) as { name?: unknown; version?: unknown };
+  return { protocolVersion: text(protocolVersion), clientName: text(name), clientVersion: text(version) };
+}
+
 export type ToolCallResult = { content: Array<{ type: "text"; text: string }> };
+
+/** Shows which clients still use which protocol version. */
+function withClient(entries: Record<string, unknown>[], client: ToolClient): Record<string, unknown>[] {
+  return entries.map((entry) => ({ ...entry, ...client }));
+}
 
 /**
  * Run one tool call: redact sensitive fields, write the audit trail, and turn
@@ -64,22 +84,14 @@ export async function executeTool(
       : redactFields(result, session.redactPatterns, session.redactSkip);
 
     if (redacted.length > 0) {
-      logRedaction(tool.name, username, redacted);
-      entries.push({
-        level: "info",
-        type: "field_redaction",
-        timestamp: new Date().toISOString(),
-        tool: tool.name,
-        acumaticaUsername: username,
-        redactedFields: redacted,
-        redactedCount: redacted.length,
-      });
+      entries.push(logRedaction(tool.name, username, redacted, session.client));
     }
 
     // Log successful tool invocation. Per-HTTP-call logs are emitted
     // separately by AcumaticaClient as `acumatica_http_call`; this is
     // the MCP-level outcome as seen by the model.
     const invocationEntry = {
+      entryId: crypto.randomUUID(),
       level: "info",
       type: "tool_invocation",
       timestamp: new Date().toISOString(),
@@ -88,10 +100,11 @@ export async function executeTool(
       params,
       status: "success",
       durationMs: Date.now() - start,
+      ...session.client,
     };
     console.log(JSON.stringify(invocationEntry));
     entries.push(invocationEntry, ...toolEntries);
-    await session.recordAudit(entries);
+    await session.recordAudit(withClient(entries, session.client));
 
     const content: ToolCallResult["content"] = [
       { type: "text", text: JSON.stringify(data, null, 2) },
@@ -117,7 +130,7 @@ export async function executeTool(
       params,
       status: "error",
       durationMs: Date.now() - start,
-      error: message,
+      error: scrubText(message),
     });
 
     // Rate-limit rejections get their own durable entry so the admin console
@@ -134,6 +147,7 @@ export async function executeTool(
           limitValue: error.limitValue,
           retryAfterSeconds: error.retryAfterSeconds,
           waitedMs: error.waitedMs,
+          ...session.client,
         })
       );
     }
@@ -141,7 +155,7 @@ export async function executeTool(
     // A dry-run mutation entry may already have been collected before a later
     // failure — persist it too so the attempt is in the durable trail.
     entries.push(...toolEntries);
-    await session.recordAudit(entries);
+    await session.recordAudit(withClient(entries, session.client));
 
     // Hard auth failure: revoke the MCP grant so the next request 401s and
     // the client re-runs OAuth automatically instead of the user manually

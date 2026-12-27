@@ -13,11 +13,16 @@ prefix tracks the targeted Acumatica release, 2025 R2).
 - Internal: tool definitions and the per-call wrapper (redaction, audit, rate-limit reply, re-authorization) moved out of `src/index.ts` into `src/tools/tool-catalog.ts`, `call-tool.ts` and `register-tools.ts`, so a second way of serving the tools can share them. This is stage 2 of `docs/mcp-2-plan.md`. Tool names, descriptions, arguments, annotations and replies are unchanged.
 
 ### Added
+- **Optional support for MCP protocol 2026-07-28 ("MCP 2.0"), off by default** (`MCP_2026_ENABLED`, stage 3 of `docs/mcp-2-plan.md`). When it is `"true"`, clients that speak the new version are served on the same `/mcp` address without a session (`src/mcp-2026.ts`); all other clients keep the session path. Same tools, redaction, audit trail and sign-in, with these differences: **write tools are not offered on the new path** until writes can be approved by a person, admin settings apply within about two minutes, the concurrency limit is counted per isolate rather than per session, and requests from a web page on another site are refused. Not yet tried with a real client or a live Acumatica.
+- Audit entries record the client's protocol version, name and version (`protocolVersion`, `clientName`, `clientVersion`), as reported by the client.
 - Tests that compare the full `tools/list` reply with a saved copy (`test/snapshots/tools-list.json`) and cover the per-call wrapper.
 - Preflight row "Audit log object" shows whether `AUDIT_LOG` is bound.
 - Every audit entry stored in R2 has an `entryId`. If the object saves an entry but replies too late, a second copy is stored; the log viewer shows entries with the same id once.
 
 ### Fixed
+- SSN- and card-shaped values are now removed from the live log lines (`acumatica_http_call`, `tool_error`) and from error messages in the audit trail, where Acumatica can repeat a filter. Before, only the tool parameters in the audit trail were cleaned.
+- The in-memory copy of the GI registry now expires after a minute, so `acumatica_clear_cache` also takes effect in other running instances. A user without access to the feed GIs no longer switches the GI gate off for other users of the same instance; a failed build is retried after 5 minutes.
+- A temporary R2 failure while reading a schema or documentation index is no longer remembered as "index not available".
 - A failure while storing audit entries no longer turns a completed tool call, including a committed write, into an error.
 - Entries logged just before midnight UTC are now filed under their own day instead of the next one.
 - An audit entry too large to store is shortened and marked `truncated` instead of failing the tool call.

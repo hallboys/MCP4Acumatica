@@ -1,6 +1,14 @@
 // Copyright 2026 Hall Boys, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { redactParamsForLog, scrubText } from "./redact.ts";
+
+// On the sessionless path (src/mcp-2026.ts) console output reaches Logpush, so
+// a deployment with a Logpush job stores these lines for good, next to the
+// audit trail's own copy. Hence: records that are also audited carry an
+// `entryId`, which the log viewer uses to show them once, and params and
+// error texts (Acumatica can echo a filter in one) are scrubbed here too.
+
 export interface HttpCallEntry {
   timestamp: string;
   tool: string;
@@ -22,6 +30,8 @@ export function logHttpCall(entry: HttpCallEntry): void {
     level: "info",
     type: "acumatica_http_call",
     ...entry,
+    params: redactParamsForLog(entry.params),
+    endpoint: scrubText(entry.endpoint),
   }));
 }
 
@@ -31,7 +41,7 @@ export function logError(tool: string, error: unknown): void {
     type: "tool_error",
     timestamp: new Date().toISOString(),
     tool,
-    error: error instanceof Error ? error.message : String(error),
+    error: scrubText(error instanceof Error ? error.message : String(error)),
   }));
 }
 
@@ -81,9 +91,11 @@ export function logAdminAction(
 export function logRedaction(
   tool: string,
   acumaticaUsername: string,
-  redactedFields: string[]
-): void {
-  console.log(JSON.stringify({
+  redactedFields: string[],
+  client: object
+): Record<string, unknown> {
+  const record = {
+    entryId: crypto.randomUUID(),
     level: "info",
     type: "field_redaction",
     timestamp: new Date().toISOString(),
@@ -91,7 +103,10 @@ export function logRedaction(
     acumaticaUsername,
     redactedFields,
     redactedCount: redactedFields.length,
-  }));
+    ...client,
+  };
+  console.log(JSON.stringify(record));
+  return record;
 }
 
 export interface RateLimitEntry {
@@ -117,6 +132,7 @@ export interface RateLimitEntry {
  */
 export function logRateLimit(entry: RateLimitEntry): Record<string, unknown> {
   const record = {
+    entryId: crypto.randomUUID(),
     level: "warn",
     type: "rate_limit_hit",
     ...entry,
@@ -154,6 +170,7 @@ export interface MutationEntry {
  */
 export function logMutation(entry: MutationEntry): Record<string, unknown> {
   const record = {
+    entryId: crypto.randomUUID(),
     level: "info",
     type: "write_mutation",
     ...entry,

@@ -130,6 +130,11 @@ export interface RedactResult {
   redactedFields: string[];
 }
 
+/** Remove SSN- and card-shaped values from free text, e.g. an error message. */
+export function scrubText(text: string): string {
+  return redactValuePatterns(text).value;
+}
+
 /**
  * Apply the value-shape redactors (SSN, card) to every string leaf in a
  * shallow object — used to scrub tool-call parameter records before they

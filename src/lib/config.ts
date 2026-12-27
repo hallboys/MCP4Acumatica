@@ -19,7 +19,7 @@ import {
 
 /** Read a config value — KV override takes precedence over env var. */
 export async function getConfig(
-  kv: IKeyValueStore,
+  kv: Pick<IKeyValueStore, "get">,
   key: string,
   envFallback: string | undefined
 ): Promise<string | undefined> {
@@ -209,7 +209,7 @@ export function parsePositiveIntConfig(value: string | undefined, fallback: numb
  * runtime imports and therefore unit-testable under `node --test`.
  */
 export async function resolveRateLimits(
-  store: IKeyValueStore,
+  store: Pick<IKeyValueStore, "get">,
   env: RateLimitEnv
 ): Promise<RateLimitConfig> {
   const [concurrent, perMinute, queueWait] = await Promise.all([
