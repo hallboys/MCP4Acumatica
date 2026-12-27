@@ -32,3 +32,14 @@ for (const file of configs) {
     );
   });
 }
+
+for (const file of configs) {
+  test(`${file} configures the AuditLog object completely or not at all`, () => {
+    // Without the binding, logging falls back to the session object. A binding
+    // without its migration entry (or the reverse) is an incomplete setup.
+    const text = readFileSync(new URL(file, root), "utf8").replace(/^\s*\/\/.*$/gm, "");
+    const bound = /"name"\s*:\s*"AUDIT_LOG"\s*,\s*"class_name"\s*:\s*"AuditLog"/.test(text);
+    const migrated = /"new_sqlite_classes"\s*:\s*\[[^\]]*"AuditLog"[^\]]*\]/.test(text);
+    assert.equal(bound, migrated, `${file}: AUDIT_LOG binding and AuditLog migration must go together`);
+  });
+}

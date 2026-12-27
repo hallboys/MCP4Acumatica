@@ -5,6 +5,10 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [Unreleased]
+### Added
+- `AuditLog` Durable Object class, its `AUDIT_LOG` binding and its migration entry. Nothing uses it yet: Cloudflare does not allow a rollback past a deploy that adds a class, so the class ships before the code that calls it.
+
 ## [0.57.1] - 2026-12-26
 ### Security
 - Dependency patch release: `agents` 0.21.0 → 0.38.1, `@modelcontextprotocol/sdk` 1.30.0 → 1.32.2, `hono` 4.13.3 → 4.13.28, `zod` 4.4.3 → 4.6.7, plus non-breaking updates to their sub-dependencies. `npm audit --omit=dev` goes from 14 findings (2 critical, 7 high, 5 moderate) to 0. No tool, protocol or authentication behaviour is intended to change; the server still speaks the 2025-era MCP protocol through `McpAgent`.
