@@ -105,6 +105,93 @@ function valueAt(record: unknown, path: string): unknown {
   return value !== null && typeof value === "object" && Object.keys(value).length === 0 ? null : value;
 }
 
+const PHONE_PUNCTUATION = "[ ()./-]*";
+
+/**
+ * Acumatica returns phone numbers without their punctuation: "(555) 555-0100"
+ * comes back as "555  555 0100". So these fields are compared without blanks
+ * and ( ) - . / but with everything else: "#" or "," can start an extension.
+ * Only these fields: "Smith-Jones" and "Smith Jones" are different names.
+ */
+function samePhone(field: string, a: unknown, b: unknown): boolean {
+  const [x, y] = [barePhone(a), barePhone(b)];
+  return isPhone(field) && x !== "" && x === y;
+}
+
+function barePhone(value: unknown): string {
+  return String(value ?? "").replace(new RegExp(PHONE_PUNCTUATION, "g"), "");
+}
+
+function isPhone(field: string): boolean {
+  return /(^|\.)(Phone\d*|Fax)$/.test(field);
+}
+
+/** Contacts that can be the same record as the one being written. */
+export interface SharedContacts {
+  /** The contact a write tool can change, e.g. "MainContact". */
+  contact: string;
+  /** The others, and what the person knows them as: `{ BillingContact: "billing" }`. */
+  others: Readonly<Record<string, string>>;
+  /** The record's own e-mail field, which may be the contact's. */
+  emailField?: string;
+  /** Said with every change to the contact: what else can share it, unchecked. */
+  unchecked: string;
+}
+
+/**
+ * Sentences about contacts that change along with the one being written.
+ *
+ * Contacts are compared by ContactID. The "…ContactOverride" fields are not
+ * used: seen live, ShippingContactOverride is true on customers whose shipping
+ * contact is the main one. Addresses have no ID in this API. A linked address
+ * always equals the main one, so an equal address "may" change and a different
+ * one does not.
+ */
+function sharedContactNotes(shared: SharedContacts, changed: string[], current: Record<string, unknown>): string[] {
+  const inAddress = `${shared.contact}.Address.`;
+  const address = changed.some((field) => field.startsWith(inAddress));
+  const contact = changed.some((field) => field.startsWith(`${shared.contact}.`) && !field.startsWith(inAddress));
+  const email = shared.emailField !== undefined && changed.includes(shared.emailField);
+  const names = (compare: (other: string) => boolean | undefined, result: boolean | undefined) =>
+    Object.keys(shared.others).filter((other) => compare(other) === result).map((other) => shared.others[other]!).join(" and ");
+
+  const notes: string[] = [];
+  if (contact) {
+    const compare = (other: string) => sameContact(current, shared.contact, other);
+    const [same, unknown] = [names(compare, true), names(compare, undefined)];
+    if (same) notes.push(`This also changes the ${same} contact: it is the same contact record.`);
+    if (unknown) notes.push(`This may also change the ${unknown} contact: Acumatica did not say whether it is the same record.`);
+  }
+  if (address) {
+    const compare = (other: string) => sameAddress(current, shared.contact, other);
+    const [same, unknown] = [names(compare, true), names(compare, undefined)];
+    if (same) notes.push(`This may also change the ${same} address: it is the same as the main address now.`);
+    if (unknown) notes.push(`This may also change the ${unknown} address: Acumatica did not return enough to compare it.`);
+  }
+  if (email) {
+    notes.push(`${shared.emailField} may be the main contact's e-mail. If so, it also changes there and in every contact that is the same record.`);
+  }
+  if (contact || address || email) notes.push(shared.unchecked);
+  return notes;
+}
+
+/** undefined: cannot tell. */
+function sameContact(record: unknown, a: string, b: string): boolean | undefined {
+  const [x, y] = [valueAt(record, `${a}.ContactID`), valueAt(record, `${b}.ContactID`)];
+  return x === undefined || x === null || y === undefined || y === null ? undefined : x === y;
+}
+
+/** undefined: no difference found, but some part was missing from the record. */
+function sameAddress(record: unknown, a: string, b: string): boolean | undefined {
+  let same: boolean | undefined = true;
+  for (const part of ["AddressLine1", "AddressLine2", "City", "State", "PostalCode", "Country"]) {
+    const [x, y] = [valueAt(record, `${a}.Address.${part}`), valueAt(record, `${b}.Address.${part}`)];
+    if (x === undefined || y === undefined) same = undefined;
+    else if ((x ?? "") !== (y ?? "")) return false;
+  }
+  return same;
+}
+
 export interface WriteDescription {
   entity: string;
   /** Which Acumatica: a sandbox can have the same tenant name as the live site. */
@@ -116,24 +203,33 @@ export interface WriteDescription {
   current: Record<string, unknown> | null;
   /** The same record with sensitive values hidden, for display. */
   shown: Record<string, unknown> | null;
+  sharedContacts?: SharedContacts;
 }
 
 /** The question the person answers. */
-export function describeWrite({ entity, target, key, nameField, fields, current, shown }: WriteDescription): string {
+export function describeWrite(write: WriteDescription): string {
+  const { entity, target, key, nameField, fields, current, shown, sharedContacts } = write;
+  const changed: string[] = [];
   const lines = flatten(fields).map(([field, value]) => {
     if (!current) return `- ${field}: ${show(value)}`;
     const before = valueAt(current, field);
     // Compared before hiding anything: two hidden values can look the same.
     if (before !== undefined && (before ?? "") === (value ?? "")) return `- ${field}: ${show(value)} (no change)`;
-    const old = before === undefined ? "(current value unknown)" : show(valueAt(shown, field));
-    return `- ${field}: ${old} → ${show(value)}`;
+    let old = valueAt(shown, field);
+    // The blanks Acumatica puts in place of punctuation would show as \u{20}.
+    if (isPhone(field) && typeof old === "string") old = old.replace(/ +/g, " ").trim();
+    const line = `- ${field}: ${before === undefined ? "(current value unknown)" : show(old)} → ${show(value)}`;
+    // Still a change for the notes: the text is written again, perhaps differently.
+    changed.push(field);
+    return samePhone(field, before, value) ? `${line} (same number)` : line;
   });
   const label = key === undefined ? "" : ` ${show(key)}`;
   const name = nameField ? valueAt(shown, nameField) : undefined;
   const title = current
     ? `Change ${entity}${label}${name === undefined || name === null ? "" : `, ${show(name)}`} in Acumatica (${target})?`
     : `Create a new ${entity}${label} in Acumatica (${target})?`;
-  return [title, "", ...lines].join("\n");
+  const notes = current && sharedContacts ? sharedContactNotes(sharedContacts, changed, current) : [];
+  return [title, "", ...lines, ...notes.flatMap((note) => ["", note])].join("\n");
 }
 
 /** The fields whose saved value is missing from the reply or is not what was sent. */
@@ -142,7 +238,7 @@ export function unconfirmedFields(sent: Record<string, unknown>, saved: unknown)
   return flatten(sent)
     .filter(([field, value]) => {
       const now = valueAt(saved, field);
-      return now === undefined || text(now) !== text(value);
+      return now === undefined || (text(now) !== text(value) && !samePhone(field, now, value));
     })
     .map(([field]) => field);
 }
@@ -153,19 +249,22 @@ export function unconfirmedFields(sent: Record<string, unknown>, saved: unknown)
  */
 export function hideValues(pairs: { raw: unknown; redacted: unknown }[]): (text: string) => string {
   const values = new Set<string>();
-  const collect = (raw: unknown, redacted: unknown) => {
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const collect = (raw: unknown, redacted: unknown, field = "") => {
     if (raw !== null && typeof raw === "object") {
       for (const [key, value] of Object.entries(raw)) {
         const other = redacted !== null && typeof redacted === "object" ? (redacted as Record<string, unknown>)[key] : redacted;
-        collect(value, other);
+        collect(value, other, key);
       }
     } else if (raw !== redacted && String(raw ?? "").trim() !== "") {
-      values.add(String(raw).trim());
+      values.add(escape(String(raw).trim()));
+      // Acumatica may quote a phone number with other punctuation than was sent.
+      const phone = isPhone(field) ? barePhone(raw) : "";
+      if (phone !== "") values.add([...phone].map(escape).join(PHONE_PUNCTUATION));
     }
   };
   for (const { raw, redacted } of pairs) collect(raw, redacted);
   if (values.size === 0) return (text) => text;
-  const any = [...values].sort((a, b) => b.length - a.length).map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const pattern = new RegExp(any.join("|"), "gi");
+  const pattern = new RegExp([...values].sort((a, b) => b.length - a.length).join("|"), "gi");
   return (text) => text.replace(pattern, "[REDACTED]");
 }

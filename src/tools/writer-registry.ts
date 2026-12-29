@@ -7,7 +7,9 @@ import { logMutation, mutationRecord, type MutationEntry } from "../lib/logger";
 import { redactFields } from "../lib/redact";
 import { writesEnabled } from "./tool-annotations";
 import type { ToolContext } from "./tool-catalog";
-import { ApprovalRequest, describeWrite, hashPayload, hideValues, unconfirmedFields } from "./write-approval";
+import {
+  ApprovalRequest, describeWrite, hashPayload, hideValues, unconfirmedFields, type SharedContacts,
+} from "./write-approval";
 import { validateWriterPayload } from "./writer-validation";
 
 const PAYLOAD_MAX_CHARS = 8_000;
@@ -45,6 +47,11 @@ export interface WriterToolSpec {
    * object, so no unchecked inner field reaches Acumatica.
    */
   nestedAllowedFields?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * Contacts that can be the same record as one this tool changes. The person
+   * is told when they change too. Each needs its address in `expand`.
+   */
+  sharedContacts?: SharedContacts;
 }
 
 // ── Registry ──────────────────────────────────────────────────────────────────
@@ -67,11 +74,19 @@ export const WRITER_TOOLS: readonly WriterToolSpec[] = [
     entity: "Customer",
     keyField: "CustomerID",
     nameField: "CustomerName",
-    expand: "MainContact,MainContact/Address",
+    expand:
+      "MainContact,MainContact/Address,BillingContact,BillingContact/Address,ShippingContact,ShippingContact/Address",
     allowedFields: ["CustomerID", "CustomerName", "CustomerClass", "Status", "Email", "MainContact"],
     nestedAllowedFields: {
       MainContact: ["Email", "Phone1", "Address"],
       "MainContact.Address": ["AddressLine1", "AddressLine2", "City", "State", "PostalCode", "Country"],
+    },
+    sharedContacts: {
+      contact: "MainContact",
+      others: { BillingContact: "billing", ShippingContact: "shipping" },
+      emailField: "Email",
+      unchecked:
+        "Not checked: if this customer is also a vendor, or has other locations that use these details, they may change there too.",
     },
   },
 ] as const;
@@ -209,6 +224,7 @@ export async function runWriter(spec: WriterToolSpec, payload: string, context: 
       fields,
       current,
       shown,
+      sharedContacts: spec.sharedContacts,
     });
   // The question with nothing hidden: covers everything the person's answer depends on.
   const fingerprint = (current: AcumaticaRecord) => approval.fingerprint(describe(current, current));

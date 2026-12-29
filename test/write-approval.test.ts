@@ -12,7 +12,7 @@ import { AuditBuffer, type AuditStorage } from "../src/lib/audit-buffer.ts";
 
 const { handleMcp2026 } = await import("../src/mcp-2026.ts");
 const { canShowForm } = await import("../src/mcp-2026-approval.ts");
-const { describeWrite, hashPayload } = await import("../src/tools/write-approval.ts");
+const { describeWrite, hashPayload, unconfirmedFields, hideValues } = await import("../src/tools/write-approval.ts");
 const { hmacSign } = await import("../src/lib/crypto.ts");
 const logged: string[] = [];
 mock.method(console, "log", (line: string) => { logged.push(line); });
@@ -90,7 +90,9 @@ function setup(options: { vars?: Json } = {}) {
     C1: {
       CustomerID: { value: "C1  " }, CustomerName: { value: "Old Name" }, Email: { value: "123-45-6789" },
       Status: { value: "Active" },
-      MainContact: { Email: {}, Phone1: { value: "555-0100" }, Address: { City: { value: "Macon" }, PostalCode: { value: "30301-1234" } } },
+      MainContact: { ContactID: { value: 7 }, Email: {}, Phone1: { value: "555-0100" }, Address: { City: { value: "Macon" }, PostalCode: { value: "30301-1234" } } },
+      BillingContact: { ContactID: { value: 8 }, Address: { City: { value: "Atlanta" } } },
+      ShippingContact: { ContactID: { value: 9 }, Address: { City: { value: "Atlanta" } } },
     },
   };
   const merge = (into: Json, from: Json): Json => {
@@ -108,8 +110,11 @@ function setup(options: { vars?: Json } = {}) {
       method, path: pathname, auth: new Headers(init?.headers).get("authorization"),
       ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
     });
-    // Without this, the real one leaves the address out of the reply.
-    assert.equal(url.searchParams.get("$expand"), "MainContact,MainContact/Address");
+    // Without these, the real one leaves the contacts and addresses out of the reply.
+    assert.equal(
+      url.searchParams.get("$expand"),
+      "MainContact,MainContact/Address,BillingContact,BillingContact/Address,ShippingContact,ShippingContact/Address"
+    );
     if (method === "PUT") {
       if (state.put) return state.put();
       const body = JSON.parse(String(init!.body));
@@ -640,4 +645,134 @@ test("an object where a plain value belongs is refused before anyone is asked", 
     assert.match(text(await t.call({ payload })), /must be a plain value/, payload);
   }
   assert.deepEqual(t.http, []);
+});
+
+test("a phone number that Acumatica returns without punctuation is the same number", async () => {
+  const t = setup();
+  const payload = '{"CustomerID":"C1","MainContact":{"Phone1":"(555) 555-0100"}}';
+  const q = await t.ask(payload);
+  assert.match(q.message, /Phone1: "555-0100" → "\(555\) 555-0100"$/m);
+  const saved = (phone: string) => ({ ...t.customers.C1, MainContact: { ...t.customers.C1!.MainContact, Phone1: { value: phone } } });
+  t.state.put = () => Response.json((t.customers.C1 = saved("555  555 0100    ")));
+  assert.equal(JSON.parse(text(await t.call({ payload }, q.answer(YES)))).warning, undefined);
+  assert.equal(t.last().reason, undefined);
+
+  const again = await t.ask(payload);
+  assert.match(again.message, /Phone1: "555 555 0100" → "\(555\) 555-0100" \(same number\)$/m);
+  // One wrong digit must still be reported.
+  t.state.put = () => Response.json(saved("555  555 0101"));
+  assert.match(JSON.parse(text(await t.call({ payload }, again.answer(YES)))).warning, /MainContact\.Phone1/);
+});
+
+test("only phone numbers are compared without punctuation, and never as equal when one is blank", () => {
+  const ask = (fields: Json, current: Json) =>
+    describeWrite({ entity: "Customer", target: "Co", fields, current, shown: current }).split("\n").at(-1);
+  assert.equal(ask({ CustomerName: "Smith-Jones" }, { CustomerName: "Smith Jones" }), '- CustomerName: "Smith Jones" → "Smith-Jones"');
+  assert.equal(ask({ Phone1: "+1 555" }, { Phone1: "1 555" }), '- Phone1: "1 555" → "+1 555"');
+  assert.equal(ask({ Phone1: "555 x1" }, { Phone1: "555 1" }), '- Phone1: "555 1" → "555 x1"');
+  for (const [now, sent] of [["555 555 0100 12", "555-555-0100,12"], ["555  555 0100", "555 555 0100#"], ["555 0100 X1", "555-0100 x1"]]) {
+    assert.doesNotMatch(ask({ Phone1: sent }, { Phone1: now })!, /same number/, sent);
+    assert.deepEqual(unconfirmedFields({ Phone1: sent }, { Phone1: now }), ["Phone1"], sent);
+  }
+  assert.equal(ask({ Phone1: 5555550100 }, { Phone1: " 555  555 0100" }), '- Phone1: "555 555 0100" → 5555550100 (same number)');
+  assert.deepEqual(unconfirmedFields({ Phone1: 5555550100 }, { Phone1: "555  555 0100" }), []);
+  assert.equal(ask({ Phone1: "--" }, { Phone1: "()" }), '- Phone1: "()" → "--"');
+  assert.equal(ask({ Phone1: "" }, { Phone1: "555  0100" }), '- Phone1: "555 0100" → (empty)');
+  assert.equal(ask({ Phone1: "555   0100" }, { Phone1: "555  0100" }), '- Phone1: "555 0100" → "555 \\u{20}\\u{20}0100" (same number)', "what is written is shown exactly");
+  assert.deepEqual(unconfirmedFields({ CustomerName: "Smith-Jones", Phone1: "555-0100", Fax: "1-2" }, { CustomerName: "Smith Jones", Phone1: "555 0100", Fax: "1 3" }), ["CustomerName", "Fax"]);
+});
+
+const UNCHECKED = "Not checked: if this customer is also a vendor, or has other locations that use these details, they may change there too.";
+/** The sentences below the list of fields. */
+const notes = (message: string) => message.split("\n\n").slice(2);
+
+test("the person is told when the billing or shipping contact is the same record", async () => {
+  const t = setup();
+  const phone = '{"CustomerID":"C1","MainContact":{"Phone1":"555-0199"}}';
+  const c = t.customers.C1!;
+  const id = (value: number) => ({ value });
+  const ask = async (payload = phone) => notes((await t.ask(payload)).message);
+  assert.deepEqual(await ask(), [UNCHECKED], "separate contacts");
+  c.BillingContact.ContactID = id(7);
+  assert.deepEqual(await ask(), ["This also changes the billing contact: it is the same contact record.", UNCHECKED]);
+  // The override flag says "separate", as seen live. The shared ID counts.
+  c.ShippingContactOverride = { value: true };
+  c.ShippingContact.ContactID = id(7);
+  const both = ["This also changes the billing and shipping contact: it is the same contact record.", UNCHECKED];
+  assert.deepEqual(await ask(), both);
+  // The same number in another format is still written again.
+  assert.deepEqual(await ask(phone.replace("555-0199", "555.0100")), both);
+  // Nothing about the contact changes here.
+  for (const other of ['{"CustomerID":"C1","Status":"Inactive"}', phone.replace("555-0199", "555-0100")]) {
+    assert.deepEqual(await ask(other), [], other);
+  }
+  // Only the address does here, and those differ.
+  assert.deepEqual(await ask('{"CustomerID":"C1","MainContact":{"Address":{"City":"Rome"}}}'), [UNCHECKED]);
+  // Without an ID nobody can tell, and the question says so.
+  const unknown = ["This may also change the billing and shipping contact: Acumatica did not say whether it is the same record.", UNCHECKED];
+  c.MainContact.ContactID = {};
+  assert.deepEqual(await ask(), unknown);
+  c.MainContact.ContactID = id(7);
+  delete c.ShippingContact;
+  c.BillingContact.ContactID = {};
+  assert.deepEqual(await ask(), unknown);
+  // A new customer has no other contacts yet.
+  assert.deepEqual(await ask('{"CustomerName":"New","Email":"a@b.c","MainContact":{"Phone1":"1"}}'), []);
+});
+
+test("contacts are compared by their real ID, also when an admin hides it", async () => {
+  const t = setup({ vars: { REDACT_PATTERNS: "ContactID" } });
+  assert.deepEqual(notes((await t.ask('{"CustomerID":"C1","MainContact":{"Phone1":"555-0199"}}')).message), [UNCHECKED]);
+});
+
+test("the person is told when the billing or shipping address equals the main one", async () => {
+  const t = setup();
+  const ask = async () => notes((await t.ask('{"CustomerID":"C1","MainContact":{"Address":{"City":"Rome"}}}')).message);
+  const c = t.customers.C1!;
+  // Acumatica pads values and sends empty ones as {}.
+  const address = (parts: Json = {}) => ({
+    AddressLine1: { value: "1 Main St" }, AddressLine2: {}, City: { value: "Macon" }, State: { value: "GA" },
+    PostalCode: { value: "30301" }, Country: { value: "US" }, ...parts,
+  });
+  const same = (which: string) => `This may also change the ${which} address: it is the same as the main address now.`;
+  const unknown = (which: string) => `This may also change the ${which} address: Acumatica did not return enough to compare it.`;
+  c.MainContact.Address = address();
+  c.BillingContact.Address = address({ PostalCode: { value: "30302" } });
+  c.ShippingContact.Address = address({ City: { value: "Macon  " }, AddressLine2: { value: "" } });
+  assert.deepEqual(await ask(), [same("shipping"), UNCHECKED], "every part counts");
+  c.BillingContact.Address = address({ State: undefined });
+  assert.deepEqual(await ask(), [same("shipping"), unknown("billing"), UNCHECKED], "a missing part is not an empty one");
+  c.BillingContact.Address = address({ State: undefined, City: { value: "Atlanta" } });
+  assert.deepEqual(await ask(), [same("shipping"), UNCHECKED], "one difference is enough");
+  delete c.BillingContact.Address;
+  assert.deepEqual(await ask(), [same("shipping"), unknown("billing"), UNCHECKED]);
+  delete c.MainContact.Address;
+  assert.deepEqual(await ask(), [unknown("billing and shipping"), UNCHECKED]);
+});
+
+test("the person is told that the customer's own e-mail may be the main contact's", async () => {
+  const t = setup();
+  const message = (await t.ask('{"CustomerID":"C1","Email":"a@b.c"}')).message;
+  assert.deepEqual(notes(message), [
+    "Email may be the main contact's e-mail. If so, it also changes there and in every contact that is the same record.",
+    UNCHECKED,
+  ]);
+});
+
+test("a hidden phone number is hidden however Acumatica punctuates it", () => {
+  const hide = hideValues([{ raw: { MainContact: { Phone1: "(404) 555-0199", City: "Rome-GA" } }, redacted: { MainContact: { Phone1: "[REDACTED]", City: "[REDACTED]" } } }]);
+  for (const quoted of ["(404) 555-0199", "404  555 0199", "4045550199", "404.555.0199"]) {
+    assert.doesNotMatch(hide(`'${quoted}' does not fit`), /0199/, quoted);
+  }
+  assert.equal(hide("4045550198 Rome GA"), "4045550198 Rome GA");
+  assert.equal(hide("Rome-GA"), "[REDACTED]");
+});
+
+test("if a contact becomes shared after the person was asked, nothing is written", async () => {
+  const t = setup();
+  const payload = '{"CustomerID":"C1","MainContact":{"Phone1":"555-0199"}}';
+  const q = await t.ask(payload);
+  t.customers.C1!.BillingContact.ContactID = { value: 7 };
+  assert.match(text(await t.call({ payload }, q.answer(YES))), /changed after the user was asked/);
+  assert.equal(t.writes(), 0);
 });

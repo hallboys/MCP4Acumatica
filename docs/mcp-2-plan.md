@@ -179,9 +179,21 @@ building:
 - Values are shown with invisible characters escaped, and objects are refused where a plain value
   belongs, so the question cannot show something other than what is written.
 
-**Still to test on the test worker:** how Claude displays the question, a real write including an
-address, a customer ID that Acumatica displays with a mask (it must come back as it was sent, or the
-write is refused), and what a refused write's reply looks like.
+**Tried on the test worker (2026-12-29), from claude.ai chat over 2026-07-28.** A declined change
+wrote nothing. An approved phone number was refused by Acumatica (422: it did not fit the field's
+input mask); the corrected number needed, and got, its own approval, and was saved. Two problems
+showed up, fixed since but not yet deployed:
+- The billing and shipping contacts can be the same record as the main contact, so they change too.
+  The question now says so, and also names what it does not check: a vendor record of the same
+  company and other locations, which share these details according to the documentation. On all five customers checked the three had one `ContactID`, while
+  `ShippingContactOverride` was true, so the server goes by the ID.
+- Acumatica returns a phone number without its punctuation, which caused a false "not confirmed"
+  warning and an unreadable old value in the next question.
+
+**Still to test on the test worker:** the new sentences about shared contacts, a real write including
+an address (and whether a shared address follows it), a customer ID that Acumatica displays with a
+mask (it must come back as it was sent, or the write is refused), and whether the customer's own
+`Email` field is the main contact's e-mail, in which case the question should say that too.
 
 **Done when:** every misuse case from the prototype is an automated test, and a person has approved
 and declined a real write in Claude against the test tenant.
