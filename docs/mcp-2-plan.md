@@ -1,6 +1,6 @@
 # Plan: MCP 2.0 (protocol 2026-07-28)
 
-Status: **Stages 1 to 4 built and running on a test worker, not in production.** Stages 5 and 6
+Status: **Stage 1 ships in 0.58.0 and 0.59.0. Stages 2 to 4 are built and running on a test worker, not in production.** Stages 5 and 6
 wait for client evidence. Written 2026-12-26 against `agents` 0.38.1 and
 `@modelcontextprotocol/server` 2.6.0. The riskiest parts were prototyped locally (section 2).
 
