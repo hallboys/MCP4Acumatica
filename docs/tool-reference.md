@@ -154,7 +154,7 @@ Write tools mutate Acumatica data. They are **disabled by default** and must be 
 
 **A person approves every write.** The model cannot approve its own:
 
-1. The model calls the tool. The server reads the current record and asks the client to show the person what would change, for example `Status: "Active" → "Inactive"`. Nothing is written yet. If the billing or shipping contact is the same record as the main contact, or their address equals the main one, the question says that they change (or may change) too, and it says so when it cannot tell. It also names what is not checked: a vendor record of the same company and other locations.
+1. The model calls the tool. The server reads the current record and asks the client to show the person what would change, for example `1 change: 1) Status: "Active" → "Inactive".` Changes are counted and numbered, because some clients show the question as one paragraph; values that stay the same are listed after them. Nothing is written yet. If the billing or shipping contact is the same record as the main contact, or their address equals the main one, the question says that they change (or may change) too, and it says so when it cannot tell. It also names what is not checked: a vendor record of the same company and other locations.
 2. The person ticks **Yes, write this to Acumatica** and submits, or declines.
 3. The server reads the record again. If it changed since the person was asked, nothing is written and they have to be asked again.
 4. Only then does the server write, once. An approval is valid for five minutes, for the same user and exactly the values shown. If the write fails, the person has to be asked again.

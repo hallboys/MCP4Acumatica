@@ -175,14 +175,14 @@ building:
 - A repeated or expired approval, and a write with no clear answer, say that the record may already
   have been saved, so that the model does not create it twice.
 - The customer tool's address fields did not exist in the API and were corrected from the endpoint's
-  description. **They have not been tried against a real Acumatica.**
+  description. Of these, only `AddressLine2` has been written to a real Acumatica so far.
 - Values are shown with invisible characters escaped, and objects are refused where a plain value
   belongs, so the question cannot show something other than what is written.
 
 **Tried on the test worker (2026-12-29), from claude.ai chat over 2026-07-28.** A declined change
 wrote nothing. An approved phone number was refused by Acumatica (422: it did not fit the field's
 input mask); the corrected number needed, and got, its own approval, and was saved. Two problems
-showed up, fixed since but not yet deployed:
+showed up, both fixed since:
 - The billing and shipping contacts can be the same record as the main contact, so they change too.
   The question now says so, and also names what it does not check: a vendor record of the same
   company and other locations, which share these details according to the documentation. On all five customers checked the three had one `ContactID`, while
@@ -190,8 +190,16 @@ showed up, fixed since but not yet deployed:
 - Acumatica returns a phone number without its punctuation, which caused a false "not confirmed"
   warning and an unreadable old value in the next question.
 
-**Still to test on the test worker:** the new sentences about shared contacts, a real write including
-an address (and whether a shared address follows it), a customer ID that Acumatica displays with a
+**Tried again after the fixes (2026-12-30).** One approved change to a phone number and an address
+line was saved, without a false warning. The sentences about shared contacts were right: the billing
+and shipping contacts got the number too. The shipping address followed the main one. The billing
+address could not be read back with the server's tools. One new problem: **Claude drops the line
+breaks and shows the question as one paragraph.** The question now counts and numbers the changes,
+lists what stays the same after them, and escapes characters that look like a double quote, because
+quotes are then the only sign of where a value ends.
+
+**Still to test on the test worker:** the new layout in Claude, "(same number)" for a number that is
+already set, whether a shared billing address follows the main one, a customer ID that Acumatica displays with a
 mask (it must come back as it was sent, or the write is refused), and whether the customer's own
 `Email` field is the main contact's e-mail, in which case the question should say that too.
 

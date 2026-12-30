@@ -220,6 +220,7 @@ export async function runWriter(spec: WriterToolSpec, payload: string, context: 
       entity: spec.entity,
       target: `${env.ACUMATICA_TENANT}, ${new URL(env.ACUMATICA_URL).host}`,
       key,
+      keyField,
       nameField: spec.nameField,
       fields,
       current,

@@ -185,9 +185,10 @@ test("the person sees the record, the old and the new values, and nothing is wri
   assert.equal(q.message, [
     'Change Customer "C1", "Old Name" in Acumatica (Co, erp.example)?',
     "",
-    '- CustomerID: "C1" (no change)',
-    '- CustomerName: "Old Name" → "Acme"',
-    '- MainContact.Address.City: "Macon" (no change)',
+    "1 change:",
+    '1) CustomerName: "Old Name" → "Acme".',
+    "",
+    'Stays the same: MainContact.Address.City "Macon".',
   ].join("\n"));
   assert.deepEqual(q.schema.required, ["approve"]);
   assert.equal(q.schema.properties.approve.default, false, "the box must start empty");
@@ -403,7 +404,7 @@ test("which clients can show a form", () => {
 test("a new record is described as new, with or without an ID", async () => {
   const t = setup();
   const auto = await t.ask('{"CustomerName":"Acme"}');
-  assert.equal(auto.message, 'Create a new Customer in Acumatica (Co, erp.example)?\n\n- CustomerName: "Acme"');
+  assert.equal(auto.message, 'Create a new Customer in Acumatica (Co, erp.example)?\n\n1 value:\n1) CustomerName: "Acme".');
   assert.deepEqual(t.http, [], "there is no record to read");
   const named = await t.ask('{"CustomerID":"C9","CustomerName":"Acme"}');
   assert.match(named.message, /^Create a new Customer "C9" in Acumatica \(Co, erp\.example\)\?/);
@@ -429,22 +430,51 @@ test("sensitive values read from Acumatica are hidden; the values to be written 
 test("a value cannot fake extra lines or hide text in the question", () => {
   const line = (value: string) =>
     describeWrite({ entity: "Customer", target: "Co", fields: { CustomerName: value }, current: null, shown: null }).split("\n");
-  assert.equal(line("A\n\nApproved by IT\u2028x").length, 3);
+  assert.equal(line("A\n\nApproved by IT\u2028x").length, 4);
   const hidden = ["\u2028", "\u202E", "\u200B", "\u00A0", "\u3000", "\u3164", "\u115F", "\u2800", "\u034F", "\uFE0F", "\u{E0041}"];
   for (const c of hidden) {
     const code = `\\u{${c.codePointAt(0)!.toString(16)}}`;
-    assert.equal(line(`a${c}b`)[2], `- CustomerName: "a${code}b"`);
+    assert.equal(line(`a${c}b`)[3], `1) CustomerName: "a${code}b".`);
   }
-  assert.equal(line("a   b")[2], '- CustomerName: "a \\u{20}\\u{20}b"');
+  assert.equal(line("a   b")[3], '1) CustomerName: "a \\u{20}\\u{20}b".');
   for (const markup of ["<!-- x -->", "[x](http://y)", "`x`", "~~x~~", "**x**", "&lt;x"]) {
-    assert.doesNotMatch(line(markup)[2]!, /<!|\[x\]\(|`|~|\*|&lt;/, markup);
+    assert.doesNotMatch(line(markup)[3]!, /<!|\[x\]\(|`|~|\*|&lt;/, markup);
   }
   // Markdown that is left alone must also look the same.
-  assert.equal(line("[a[b]c](http://y)")[2], '- CustomerName: "\\u{5b}a\\u{5b}b]c](http://y)"');
-  assert.equal(line("_x_ __y__")[2], '- CustomerName: "\\u{5f}x\\u{5f} \\u{5f}\\u{5f}y\\u{5f}\\u{5f}"');
-  assert.equal(line('x" (no change)')[2], '- CustomerName: "x\\u{22} (no change)"');
-  assert.equal(line("a\\u{20}b")[2], '- CustomerName: "a\\u{5c}u{20}b"', "typed text cannot pass for an escaped character");
-  assert.equal(line("Smith & Sons [GA], Jane_Doe")[2], '- CustomerName: "Smith & Sons [GA], Jane_Doe"', "ordinary text stays readable");
+  assert.equal(line("[a[b]c](http://y)")[3], '1) CustomerName: "\\u{5b}a\\u{5b}b]c](http://y)".');
+  assert.equal(line("_x_ __y__")[3], '1) CustomerName: "\\u{5f}x\\u{5f} \\u{5f}\\u{5f}y\\u{5f}\\u{5f}".');
+  assert.equal(line('x" (no change)')[3], '1) CustomerName: "x\\u{22} (no change)".');
+  assert.equal(line("a\\u{20}b")[3], '1) CustomerName: "a\\u{5c}u{20}b".', "typed text cannot pass for an escaped character");
+  assert.equal(line("Smith & Sons [GA], Jane_Doe")[3], '1) CustomerName: "Smith & Sons [GA], Jane_Doe".', "ordinary text stays readable");
+});
+
+test("the question is clear when the client drops its line breaks", async () => {
+  const t = setup();
+  const c = t.customers.C1!;
+  c.BillingContact.ContactID = { value: 7 };
+  const q = await t.ask(JSON.stringify({
+    CustomerID: "C1", CustomerName: "Acme; 2) Status: x", Status: "Inactive", CustomerClass: c.CustomerClass?.value ?? "NEW",
+    MainContact: { Phone1: "555-0199", Address: { City: "Macon" } },
+  }));
+  assert.equal(q.message.replace(/\s+/g, " "),
+    'Change Customer "C1", "Old Name" in Acumatica (Co, erp.example)? 4 changes: ' +
+    '1) CustomerName: "Old Name" → "Acme; 2) Status: x"; 2) Status: "Active" → "Inactive"; ' +
+    '3) CustomerClass: (current value unknown) → "NEW"; 4) MainContact.Phone1: "555-0100" → "555-0199". ' +
+    'Stays the same: MainContact.Address.City "Macon". ' +
+    "Please note: This also changes the billing contact: it is the same contact record. " + UNCHECKED);
+  // Then only quotes show where a value ends, so nothing in it may look like one.
+  const { message } = await t.ask(JSON.stringify({ CustomerName: "a” b“ c„ d″ e＂ O’Neil's" }));
+  assert.match(message, /CustomerName: "a\\u\{201d\} b\\u\{201c\} c\\u\{201e\} d\\u\{2033\} e\\u\{ff02\} O’Neil's"\.$/);
+});
+
+test("a call that changes nothing says so", async () => {
+  const t = setup();
+  const title = 'Change Customer "C1", "Old Name" in Acumatica (Co, erp.example)?\n\nNothing changes.';
+  assert.equal((await t.ask('{"CustomerID":"C1"}')).message, title);
+  assert.equal((await t.ask('{"CustomerID":"C1","CustomerName":"Old Name"}')).message, `${title}\n\nStays the same: CustomerName "Old Name".`);
+  // An ID that differs from the record's in any way is not left out.
+  const other = describeWrite({ entity: "Customer", target: "Co", key: "c1", keyField: "CustomerID", fields: { CustomerID: "c1" }, current: { CustomerID: "C1" }, shown: { CustomerID: "C1" } });
+  assert.match(other, /1 change:\n1\) CustomerID: "C1" → "c1"\.$/);
 });
 
 test("a field the record does not mention is shown as unknown, an empty one as empty", async () => {
@@ -467,7 +497,7 @@ test("two hidden values that look the same are not reported as unchanged", async
   const q = await t.ask('{"CustomerID":"C1","MainContact":{"Phone1":"555-0199"}}');
   assert.match(q.message, /Phone1: "\[REDACTED\]" → "555-0199"/);
   const same = await t.ask('{"CustomerID":"C1","MainContact":{"Phone1":"555-0100"}}');
-  assert.match(same.message, /Phone1: "555-0100" \(no change\)/);
+  assert.match(same.message, /Stays the same: .*Phone1 "555-0100"\./);
 });
 
 test("if the record changed after the person was asked, nothing is written", async () => {
@@ -651,14 +681,14 @@ test("a phone number that Acumatica returns without punctuation is the same numb
   const t = setup();
   const payload = '{"CustomerID":"C1","MainContact":{"Phone1":"(555) 555-0100"}}';
   const q = await t.ask(payload);
-  assert.match(q.message, /Phone1: "555-0100" → "\(555\) 555-0100"$/m);
+  assert.match(q.message, /Phone1: "555-0100" → "\(555\) 555-0100"\.$/m);
   const saved = (phone: string) => ({ ...t.customers.C1, MainContact: { ...t.customers.C1!.MainContact, Phone1: { value: phone } } });
   t.state.put = () => Response.json((t.customers.C1 = saved("555  555 0100    ")));
   assert.equal(JSON.parse(text(await t.call({ payload }, q.answer(YES)))).warning, undefined);
   assert.equal(t.last().reason, undefined);
 
   const again = await t.ask(payload);
-  assert.match(again.message, /Phone1: "555 555 0100" → "\(555\) 555-0100" \(same number\)$/m);
+  assert.match(again.message, /Phone1: "555 555 0100" → "\(555\) 555-0100" \(same number\)\.$/m);
   // One wrong digit must still be reported.
   t.state.put = () => Response.json(saved("555  555 0101"));
   assert.match(JSON.parse(text(await t.call({ payload }, again.answer(YES)))).warning, /MainContact\.Phone1/);
@@ -667,24 +697,24 @@ test("a phone number that Acumatica returns without punctuation is the same numb
 test("only phone numbers are compared without punctuation, and never as equal when one is blank", () => {
   const ask = (fields: Json, current: Json) =>
     describeWrite({ entity: "Customer", target: "Co", fields, current, shown: current }).split("\n").at(-1);
-  assert.equal(ask({ CustomerName: "Smith-Jones" }, { CustomerName: "Smith Jones" }), '- CustomerName: "Smith Jones" → "Smith-Jones"');
-  assert.equal(ask({ Phone1: "+1 555" }, { Phone1: "1 555" }), '- Phone1: "1 555" → "+1 555"');
-  assert.equal(ask({ Phone1: "555 x1" }, { Phone1: "555 1" }), '- Phone1: "555 1" → "555 x1"');
+  assert.equal(ask({ CustomerName: "Smith-Jones" }, { CustomerName: "Smith Jones" }), '1) CustomerName: "Smith Jones" → "Smith-Jones".');
+  assert.equal(ask({ Phone1: "+1 555" }, { Phone1: "1 555" }), '1) Phone1: "1 555" → "+1 555".');
+  assert.equal(ask({ Phone1: "555 x1" }, { Phone1: "555 1" }), '1) Phone1: "555 1" → "555 x1".');
   for (const [now, sent] of [["555 555 0100 12", "555-555-0100,12"], ["555  555 0100", "555 555 0100#"], ["555 0100 X1", "555-0100 x1"]]) {
     assert.doesNotMatch(ask({ Phone1: sent }, { Phone1: now })!, /same number/, sent);
     assert.deepEqual(unconfirmedFields({ Phone1: sent }, { Phone1: now }), ["Phone1"], sent);
   }
-  assert.equal(ask({ Phone1: 5555550100 }, { Phone1: " 555  555 0100" }), '- Phone1: "555 555 0100" → 5555550100 (same number)');
+  assert.equal(ask({ Phone1: 5555550100 }, { Phone1: " 555  555 0100" }), '1) Phone1: "555 555 0100" → 5555550100 (same number).');
   assert.deepEqual(unconfirmedFields({ Phone1: 5555550100 }, { Phone1: "555  555 0100" }), []);
-  assert.equal(ask({ Phone1: "--" }, { Phone1: "()" }), '- Phone1: "()" → "--"');
-  assert.equal(ask({ Phone1: "" }, { Phone1: "555  0100" }), '- Phone1: "555 0100" → (empty)');
-  assert.equal(ask({ Phone1: "555   0100" }, { Phone1: "555  0100" }), '- Phone1: "555 0100" → "555 \\u{20}\\u{20}0100" (same number)', "what is written is shown exactly");
+  assert.equal(ask({ Phone1: "--" }, { Phone1: "()" }), '1) Phone1: "()" → "--".');
+  assert.equal(ask({ Phone1: "" }, { Phone1: "555  0100" }), '1) Phone1: "555 0100" → (empty).');
+  assert.equal(ask({ Phone1: "555   0100" }, { Phone1: "555  0100" }), '1) Phone1: "555 0100" → "555 \\u{20}\\u{20}0100" (same number).', "what is written is shown exactly");
   assert.deepEqual(unconfirmedFields({ CustomerName: "Smith-Jones", Phone1: "555-0100", Fax: "1-2" }, { CustomerName: "Smith Jones", Phone1: "555 0100", Fax: "1 3" }), ["CustomerName", "Fax"]);
 });
 
 const UNCHECKED = "Not checked: if this customer is also a vendor, or has other locations that use these details, they may change there too.";
 /** The sentences below the list of fields. */
-const notes = (message: string) => message.split("\n\n").slice(2);
+const notes = (message: string) => message.split("Please note: ")[1]?.split("\n\n") ?? [];
 
 test("the person is told when the billing or shipping contact is the same record", async () => {
   const t = setup();

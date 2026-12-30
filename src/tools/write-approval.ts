@@ -57,13 +57,15 @@ export async function hashPayload(payload: string): Promise<string> {
 
 /**
  * Characters that could change what the person sees: control, invisible and
- * unusual blank characters, spaces after a space, the quote that ends a value,
- * and what Markdown or HTML would turn into something else.
+ * unusual blank characters, spaces after a space, the quote that ends a value
+ * and those that look like it, and what Markdown or HTML would turn into
+ * something else.
  */
 const MISLEADING = new RegExp(
   [
     /[\p{C}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Z}|(?<= ) /u,
     /["\\<`*~]/u,
+    /[“”„‟″‶〝〞〟＂ʺˮ˝]/u,
     /(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/u, // not the one in jane_doe@…
     /\[(?=[^]*\]\()/u, // a link; not "[GA]"
     /&(?=#?\w+;)/u,
@@ -197,6 +199,8 @@ export interface WriteDescription {
   /** Which Acumatica: a sandbox can have the same tenant name as the live site. */
   target: string;
   key?: string;
+  /** The field `key` is in. The title shows it, so it is listed only if it differs. */
+  keyField?: string;
   nameField?: string;
   fields: Record<string, unknown>;
   /** The record as it is now, or null when the write would create it. */
@@ -206,30 +210,54 @@ export interface WriteDescription {
   sharedContacts?: SharedContacts;
 }
 
-/** The question the person answers. */
+/**
+ * The question the person answers.
+ *
+ * Seen live: Claude drops the line breaks and shows one paragraph. So numbers,
+ * punctuation and quotes must separate the parts; line breaks only help.
+ */
 export function describeWrite(write: WriteDescription): string {
-  const { entity, target, key, nameField, fields, current, shown, sharedContacts } = write;
+  const { entity, target, key, keyField, nameField, fields, current, shown, sharedContacts } = write;
   const changed: string[] = [];
-  const lines = flatten(fields).map(([field, value]) => {
-    if (!current) return `- ${field}: ${show(value)}`;
+  const changes: string[] = [];
+  const same: string[] = [];
+  for (const [field, value] of flatten(fields)) {
+    if (!current) {
+      changes.push(`${field}: ${show(value)}`);
+      continue;
+    }
     const before = valueAt(current, field);
     // Compared before hiding anything: two hidden values can look the same.
-    if (before !== undefined && (before ?? "") === (value ?? "")) return `- ${field}: ${show(value)} (no change)`;
+    if (before !== undefined && (before ?? "") === (value ?? "")) {
+      if (field !== keyField) same.push(`${field} ${show(value)}`);
+      continue;
+    }
     let old = valueAt(shown, field);
     // The blanks Acumatica puts in place of punctuation would show as \u{20}.
     if (isPhone(field) && typeof old === "string") old = old.replace(/ +/g, " ").trim();
-    const line = `- ${field}: ${before === undefined ? "(current value unknown)" : show(old)} → ${show(value)}`;
-    // Still a change for the notes: the text is written again, perhaps differently.
+    const change = `${field}: ${before === undefined ? "(current value unknown)" : show(old)} → ${show(value)}`;
+    // The same number is still a change: the text is written again, perhaps differently.
     changed.push(field);
-    return samePhone(field, before, value) ? `${line} (same number)` : line;
-  });
+    changes.push(samePhone(field, before, value) ? `${change} (same number)` : change);
+  }
   const label = key === undefined ? "" : ` ${show(key)}`;
   const name = nameField ? valueAt(shown, nameField) : undefined;
   const title = current
     ? `Change ${entity}${label}${name === undefined || name === null ? "" : `, ${show(name)}`} in Acumatica (${target})?`
     : `Create a new ${entity}${label} in Acumatica (${target})?`;
   const notes = current && sharedContacts ? sharedContactNotes(sharedContacts, changed, current) : [];
-  return [title, "", ...lines, ...notes.flatMap((note) => ["", note])].join("\n");
+
+  const parts = [title];
+  if (changes.length === 0) {
+    parts.push("Nothing changes.");
+  } else {
+    // The count shows whether the list was read, or displayed, to its end.
+    const count = `${changes.length} ${current ? "change" : "value"}${changes.length === 1 ? "" : "s"}:`;
+    parts.push(`${count}\n${changes.map((change, i) => `${i + 1}) ${change}`).join(";\n")}.`);
+  }
+  if (same.length > 0) parts.push(`Stays the same: ${same.join("; ")}.`);
+  if (notes.length > 0) parts.push(`Please note: ${notes.join("\n\n")}`);
+  return parts.join("\n\n");
 }
 
 /** The fields whose saved value is missing from the reply or is not what was sent. */
