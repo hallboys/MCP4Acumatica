@@ -23,7 +23,7 @@ export { AuditLog } from "./audit-log";
 export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, AuthProps> {
   server = new McpServer({
     name: "mcp4acumatica",
-    version: "0.58.0",
+    version: "0.59.0",
   });
 
   // agents 0.21.0 types `props` as optional (`props?: Props`), but on this
