@@ -26,6 +26,7 @@ import { AcumaticaApiError } from "./lib/acumatica-client";
 import { RateLimitError, rateLimitEnvelope } from "./lib/rate-limiter";
 import { redactFields, redactParamsForLog } from "./lib/redact";
 import { logRedaction, logError, logRateLimit, writeLogsToR2 } from "./lib/logger";
+import { deliverAuditEntries } from "./lib/audit-delivery";
 import { getConfig, resolveRateLimits } from "./lib/config";
 import { CloudflareKVStore } from "./platform/cloudflare-kv-store";
 import { CloudflareR2BlobStore } from "./platform/cloudflare-r2-blob-store";
@@ -42,7 +43,7 @@ export { AuditLog } from "./audit-log";
 export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, AuthProps> {
   server = new McpServer({
     name: "mcp4acumatica",
-    version: "0.58.0",
+    version: "0.59.0",
   });
 
   // agents 0.21.0 types `props` as optional (`props?: Props`), but on this
@@ -58,7 +59,11 @@ export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, A
   // hands us) because that object is shared across the isolate.
   private appEnv!: AppEnv;
 
-  // ── Log buffering ──────────────────────────────────────────────
+  // ── Session log buffer (fallback) ──────────────────────────────
+  // Audit entries normally go to the per-user AuditLog object (see
+  // bufferLogs). This buffer takes over when that object is not configured
+  // or cannot be reached, and still drains entries saved by older versions.
+  //
   // Buffer entries and flush to R2 when the buffer hits a size
   // threshold OR a scheduled flush fires. The buffer is persisted to
   // `ctx.storage` on every append, so eviction between the tool call
@@ -599,12 +604,29 @@ export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, A
   }
 
   /**
-   * Add log entries to the buffer. Flush immediately if the size
-   * threshold is reached; otherwise ensure a flush is scheduled so an
+   * Hand audit entries to the per-user AuditLog object, or to this session's
+   * own buffer when that object is not configured or does not answer in time.
+   * Never throws (see src/lib/audit-delivery.ts).
+   */
+  private async bufferLogs(entries: Record<string, unknown>[]): Promise<void> {
+    const namespace = this.env.AUDIT_LOG;
+    const username = this.props.acumaticaUsername;
+    await deliverAuditEntries(
+      entries,
+      namespace && username
+        ? async (batch) => { await namespace.get(namespace.idFromName(username)).append(batch); }
+        : undefined,
+      (batch) => this.bufferLogsInSession(batch)
+    );
+  }
+
+  /**
+   * Add log entries to this session's own buffer. Flush immediately if the
+   * size threshold is reached; otherwise ensure a flush is scheduled so an
    * idle buffer still lands in R2. The buffer is mirrored to DO
    * storage so eviction before the schedule fires can't drop it.
    */
-  private async bufferLogs(entries: Record<string, unknown>[]): Promise<void> {
+  private async bufferLogsInSession(entries: Record<string, unknown>[]): Promise<void> {
     await this.hydrateBuffer();
     this.logBuffer.push(...entries);
     await this.persistBuffer();

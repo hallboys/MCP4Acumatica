@@ -5,6 +5,20 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.59.0] - 2026-12-30
+### Changed
+- **Audit logging moved out of the MCP session object into its own per-user Durable Object, `AuditLog`** (binding `AUDIT_LOG`). Entries are saved durably before a tool call returns and written to R2 about 15 seconds later, in the same `do-logs/` layout, so the admin log viewer is unchanged. If R2 is unavailable the object keeps retrying every 30 seconds. A tool call waits at most 2.5 seconds for the object, then uses the session buffer. This is stage 1 of `docs/mcp-2-plan.md` and does not change any tool or the MCP protocol.
+- **Existing deployments: nothing breaks if you do nothing.** Without the new binding, logging keeps using the session object as before. To adopt it, copy the `AUDIT_LOG` binding and the `AuditLog` migration entry (use your next unused tag) from the tracked `wrangler.jsonc`. Cloudflare does not allow a rollback past a deploy that adds a Durable Object class, so on a deployment you may need to roll back, deploy 0.58.0 (which only adds the class) first, then this release.
+
+### Added
+- Preflight row "Audit log object" shows whether `AUDIT_LOG` is bound.
+- Every audit entry stored in R2 has an `entryId`. If the object saves an entry but replies too late, a second copy is stored; the log viewer shows entries with the same id once.
+
+### Fixed
+- A failure while storing audit entries no longer turns a completed tool call, including a committed write, into an error.
+- Entries logged just before midnight UTC are now filed under their own day instead of the next one.
+- An audit entry too large to store is shortened and marked `truncated` instead of failing the tool call.
+
 ## [0.58.0] - 2026-12-30
 ### Added
 - **`AuditLog` Durable Object class, its `AUDIT_LOG` binding and its migration entry. Nothing uses it yet**, so this release changes no behaviour. It is the first half of stage 1 of `docs/mcp-2-plan.md`: a later release will send audit entries to it. Cloudflare does not allow a rollback past a deploy that adds a Durable Object class, so the class ships before the code that calls it.

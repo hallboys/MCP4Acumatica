@@ -40,8 +40,8 @@ The MCP4Acumatica is a remote [Model Context Protocol](https://modelcontextproto
 │  │  AcumaticaMcpServer            │  One instance          │
 │  │  (binding MCP_OBJECT)          │  per MCP session.      │
 │  │  /mcp  /sse                    │  49 tools reg'd in     │
-│  │                                │  init(); scheduled     │
-│  │                                │  log buffer → R2.      │
+│  │                                │  init(); audit entries │
+│  │                                │  go to AuditLog (§3).  │
 │  └───┬───────────────────────┬────┘                        │
 │      │ token get/refresh      │                            │
 │      ▼                        │                            │
@@ -108,6 +108,8 @@ A [Durable Object](https://developers.cloudflare.com/durable-objects/) that exte
 The DO binding must be named `MCP_OBJECT` (required by the `agents` SDK's `McpAgent.serve()`).
 
 A second Durable Object, **`TokenManager`** (binding `TOKEN_MANAGER`), owns each user's Acumatica token. It is keyed by `idFromName(username)`, so there is exactly one instance per user globally and all of a user's concurrent sessions share it. This serializes token refresh: IdentityServer rotates the refresh token on every use, and without a single owner two sessions could POST the same refresh token concurrently — one wins, the other gets a `4xx` and is wrongly treated as dead. Routing all refreshes through the per-user DO makes that race impossible. The DO's storage is the authoritative token copy; KV is a write-through backup.
+
+A third Durable Object, **`AuditLog`** (binding `AUDIT_LOG`, optional), buffers each user's audit entries, also keyed by `idFromName(username)`. A tool call hands over its entries and waits until they are in the object's own storage; an alarm then writes them to R2 in batches, about 15 seconds after the first pending entry. An entry is deleted only after its R2 write succeeded, a repeated write reuses the same file name, and a failed write is retried every 30 seconds for as long as the outage lasts. If the binding is missing, or the object fails or takes longer than 2.5 seconds, the session object buffers the entries itself. A late save can then leave two copies, which share an `entryId`; the log viewer shows them once. The logic is in `src/lib/audit-buffer.ts` and `src/lib/audit-delivery.ts`, which have no Cloudflare imports.
 
 ### 4. AcumaticaClient
 
@@ -482,7 +484,7 @@ Complex types (`z.record()`, `z.unknown()`, `z.number()`) cause MCP SDK JSON Sch
 src/
 ├── index.ts                       # Entry point: OAuthProvider + McpAgent DO; re-exports TokenManager, AuditLog
 ├── token-manager.ts               # TokenManager DO — per-user token-refresh serializer
-├── audit-log.ts                   # AuditLog DO — per-user audit log buffer → R2 (not called yet)
+├── audit-log.ts                   # AuditLog DO — per-user audit log buffer → R2
 ├── admin/
 │   └── admin-handler.ts           # Admin console: auth, settings, log viewer, preflight
 ├── auth/
@@ -507,6 +509,7 @@ src/
 │   ├── preflight.ts               # Config diagnostics (admin page + /callback mapping)
 │   ├── logger.ts                  # Structured JSON audit logging
 │   ├── audit-buffer.ts            # Durable audit buffer used by AuditLog (no runtime imports)
+│   ├── audit-delivery.ts          # AuditLog first, session buffer as fallback; never throws
 │   └── redact.ts                  # Pattern-based sensitive-field redaction
 ├── platform/
 │   ├── cloudflare-kv-store.ts     # CF adapter for IKeyValueStore
@@ -539,7 +542,7 @@ docs/                              # Markdown docs served at /docs (tool-referen
 | Component | Service |
 |-----------|---------|
 | Compute | Cloudflare Workers |
-| State | Durable Objects — `MCP_OBJECT` (per session) + `TOKEN_MANAGER` (per user) |
+| State | Durable Objects — `MCP_OBJECT` (per session) + `TOKEN_MANAGER` and `AUDIT_LOG` (per user) |
 | Storage | Cloudflare KV (tokens, OAuth state, cache, config) + R2 (audit logs, schema index) |
 | DNS/TLS | Cloudflare (automatic) |
 
@@ -550,7 +553,7 @@ docs/                              # Markdown docs served at /docs (tool-referen
 | Environment variables | `wrangler.jsonc` `vars` | `ACUMATICA_URL`, `ACUMATICA_ENDPOINT_VERSION` |
 | Secrets | `wrangler secret put` | `ACUMATICA_CLIENT_ID`, `ACUMATICA_CLIENT_SECRET`, `COOKIE_ENCRYPTION_KEY` |
 | KV bindings | `wrangler.jsonc` `kv_namespaces` | `TOKEN_STORE`, `OAUTH_KV` (same namespace) |
-| DO bindings | `wrangler.jsonc` `durable_objects` | `MCP_OBJECT` (must be this name), `TOKEN_MANAGER`, `AUDIT_LOG` (not used yet) |
+| DO bindings | `wrangler.jsonc` `durable_objects` | `MCP_OBJECT` (must be this name), `TOKEN_MANAGER`, `AUDIT_LOG` |
 
 ### Deploy Command
 
@@ -627,8 +630,8 @@ Write operations require careful validation, conflict handling, and business rul
 The honest answer: **remote MCP is a stateful, session-scoped protocol, and a Durable Object is Cloudflare's only stateful, consistently-addressable compute primitive — so the `agents` SDK's `McpAgent` *is* a Durable Object.** Putting the MCP server in a DO is not an à-la-carte choice; it's how `McpAgent.serve("/mcp")` is built (which is also why the binding must be named `MCP_OBJECT`). The reason the SDK is built that way:
 
 1. **The transport is stateful.** An MCP connection over streamable-http/SSE is a *session*: an `initialize` handshake, then a long-lived SSE stream plus follow-up POSTs that must be correlated to that same stream. Plain Workers are stateless and ephemeral — consecutive requests can land on different, short-lived isolates. A DO has a **stable address** (its ID), so every message in one logical session reaches the same instance.
-2. **There's live per-session state to hold.** `init()` registers all 49 tools once, and the instance carries the authenticated user (`this.props.acumaticaUsername`), the `McpServer` object, and the log buffer — none of which you'd want to rebuild per request.
-3. **It needs durable storage + scheduling.** The audit-log buffer is persisted to `ctx.storage` and flushed by a scheduled callback armed through the Agent `schedule()` API (which owns the DO's alarm slot) — a mechanism only Durable Objects provide.
+2. **There's live per-session state to hold.** `init()` registers all 49 tools once, and the instance carries the authenticated user (`this.props.acumaticaUsername`), the `McpServer` object, and the fallback log buffer — none of which you'd want to rebuild per request.
+3. **It needs durable storage + scheduling.** The fallback audit-log buffer (used when `AuditLog` is unavailable) is persisted to `ctx.storage` and flushed by a scheduled callback armed through the Agent `schedule()` API (which owns the DO's alarm slot) — a mechanism only Durable Objects provide.
 
 The per-session isolation, cached tool registry, and consistent routing are welcome consequences, not the primary reason. Note the contrast with the **`TokenManager`** DO, which uses the *same* primitive for a different property: it is keyed per-**user** (`idFromName(username)`), not per-session, specifically to serialize refresh-token rotation across a user's concurrent sessions.
 

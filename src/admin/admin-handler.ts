@@ -6,7 +6,7 @@ import type { Env } from "../types/acumatica";
 import { getConfig, setConfig, deleteConfig, CONFIG_KEYS, validateConfigValue } from "../lib/config";
 import { hmacSign, hmacVerify, constantTimeEqual, parseCookies } from "../lib/crypto";
 import {
-  runPreflight,
+  checkAuditLog, runPreflight,
   runAuthenticatedChecks,
   checkTargetGuard,
   type PreflightCheck,
@@ -978,6 +978,7 @@ adminApp.get("/preflight/api", async (c) => {
     expectedCallbackUrl: `${origin}/callback`,
     target: pickAcumaticaTargetEnv(c.env),
   });
+  checks.push(checkAuditLog(Boolean(c.env.AUDIT_LOG)));
   return c.json({ checks });
 });
 
@@ -1356,6 +1357,7 @@ adminApp.get("/logs/api", async (c) => {
     // matches nothing would otherwise scan the full 1000-object cap
     // sequentially and blow past the CPU time limit).
     const filtered: Record<string, unknown>[] = [];
+    const seenIds = new Set<string>();
     let filesRead = 0;
     let timedOut = false;
     const batchSize = 25;
@@ -1378,6 +1380,12 @@ adminApp.get("/logs/api", async (c) => {
       );
       for (const entries of results) {
         for (const entry of entries) {
+          // The same entry can be stored twice when AuditLog saved it but
+          // replied too late (src/lib/audit-delivery.ts). Show it once.
+          if (typeof entry.entryId === "string") {
+            if (seenIds.has(entry.entryId)) continue;
+            seenIds.add(entry.entryId);
+          }
           if (matchesFilters(entry, filterType, filterUsername, filterTool)) {
             filtered.push(entry);
           }

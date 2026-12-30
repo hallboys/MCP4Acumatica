@@ -524,6 +524,23 @@ export function checkTargetGuard(target: AcumaticaTargetEnv): PreflightCheck {
   }
 }
 
+/**
+ * A missing AUDIT_LOG binding is easy to overlook: logging still works through
+ * the session object, so nothing else reveals that the config was not updated.
+ */
+export function checkAuditLog(bound: boolean): PreflightCheck {
+  const name = "Audit log object";
+  return bound
+    ? { name, status: "pass", detail: "AUDIT_LOG is bound; audit entries use the per-user AuditLog object." }
+    : {
+        name,
+        status: "warn",
+        detail:
+          "AUDIT_LOG is not bound. Audit logging still works through the MCP session object. " +
+          "To adopt the new object, copy the AUDIT_LOG binding and the AuditLog migration entry from the tracked wrangler.jsonc.",
+      };
+}
+
 export async function runPreflight(input: PreflightInput): Promise<PreflightCheck[]> {
   const secrets = checkSecretsPresent(input);
   const guard = checkTargetGuard(input.target);
