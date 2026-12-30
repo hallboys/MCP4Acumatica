@@ -1,6 +1,6 @@
 # Plan: MCP 2.0 (protocol 2026-07-28)
 
-Status: **Stages 1 to 4 built and tested locally, not deployed.** Stages 5 and 6
+Status: **Stages 1 to 4 built and running on a test worker, not in production.** Stages 5 and 6
 wait for client evidence. Written 2026-12-26 against `agents` 0.38.1 and
 `@modelcontextprotocol/server` 2.6.0. The riskiest parts were prototyped locally (section 2).
 
@@ -198,10 +198,15 @@ breaks and shows the question as one paragraph.** The question now counts and nu
 lists what stays the same after them, and escapes characters that look like a double quote, because
 quotes are then the only sign of where a value ends.
 
-**Still to test on the test worker:** the new layout in Claude, "(same number)" for a number that is
-already set, whether a shared billing address follows the main one, a customer ID that Acumatica displays with a
-mask (it must come back as it was sent, or the write is refused), and whether the customer's own
-`Email` field is the main contact's e-mail, in which case the question should say that too.
+**The new layout (2026-12-30).** A person read the new question in Claude, found it clear and declined
+it. The audit log has the question and the refusal under one approval ID, and no write. The request
+had a phone number that was already set, an address line that changed and a city that did not. The log
+does not store the text of the question, so it does not show how "(same number)" looked.
+
+**Still to test on the test worker:** whether a shared billing address follows the main one, what
+happens when nobody answers the question, a customer ID that Acumatica displays with a mask (it must
+come back as it was sent, or the write is refused), and whether the customer's own `Email` field is
+the main contact's e-mail, in which case the question should say that too.
 
 **Done when:** every misuse case from the prototype is an automated test, and a person has approved
 and declined a real write in Claude against the test tenant.
