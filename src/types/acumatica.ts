@@ -1169,6 +1169,9 @@ export interface Env {
   MCP_OBJECT: DurableObjectNamespace;
   // Per-user token-refresh serializer (see TokenManager DO)
   TOKEN_MANAGER: DurableObjectNamespace<import("../token-manager").TokenManager>;
+  // Per-user audit log buffer (see AuditLog DO). Optional: a deployment whose
+  // wrangler.jsonc predates it keeps buffering in the MCP session object.
+  AUDIT_LOG?: DurableObjectNamespace<import("../audit-log").AuditLog>;
   // Admin interface — secret for admin login (set via wrangler secret put ADMIN_SECRET)
   ADMIN_SECRET?: string;
   // R2 bucket for long-term log storage via Logpush

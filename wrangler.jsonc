@@ -84,7 +84,7 @@
 	// 	{ "pattern": "mcp.example.com/*", "zone_name": "example.com" }
 	// ],
 
-	// Durable Object for McpAgent (agents SDK)
+	// Durable Objects: McpAgent sessions, per-user token refresh, per-user audit log
 	"durable_objects": {
 		"bindings": [
 			{
@@ -94,6 +94,10 @@
 			{
 				"name": "TOKEN_MANAGER",
 				"class_name": "TokenManager"
+			},
+			{
+				"name": "AUDIT_LOG",
+				"class_name": "AuditLog"
 			}
 		]
 	},
@@ -108,6 +112,12 @@
 			"tag": "v2",
 			"new_sqlite_classes": [
 				"TokenManager"
+			]
+		},
+		{
+			"tag": "v3",
+			"new_sqlite_classes": [
+				"AuditLog"
 			]
 		}
 	],

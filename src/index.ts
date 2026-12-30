@@ -34,14 +34,15 @@ import { AcumaticaAuthHandler } from "./auth/acumatica-auth-handler";
 import { ReauthRequiredError } from "./auth/acumatica-oauth";
 import { pickAcumaticaTargetEnv } from "./lib/acumatica-target";
 
-// Re-exported so the Cloudflare runtime can find the DO class named in
+// Re-exported so the Cloudflare runtime can find the DO classes named in
 // wrangler.jsonc's durable_objects bindings / migrations.
 export { TokenManager } from "./token-manager";
+export { AuditLog } from "./audit-log";
 
 export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, AuthProps> {
   server = new McpServer({
     name: "mcp4acumatica",
-    version: "0.57.3",
+    version: "0.58.0",
   });
 
   // agents 0.21.0 types `props` as optional (`props?: Props`), but on this

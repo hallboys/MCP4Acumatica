@@ -5,6 +5,15 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.58.0] - 2026-12-30
+### Added
+- **`AuditLog` Durable Object class, its `AUDIT_LOG` binding and its migration entry. Nothing uses it yet**, so this release changes no behaviour. It is the first half of stage 1 of `docs/mcp-2-plan.md`: a later release will send audit entries to it. Cloudflare does not allow a rollback past a deploy that adds a Durable Object class, so the class ships before the code that calls it.
+- `docs/mcp-2-plan.md`: the staged plan for MCP protocol 2026-07-28.
+
+### Existing deployments
+- To adopt the class, copy the `AUDIT_LOG` binding and the `AuditLog` migration entry (use your next unused tag) from the tracked `wrangler.jsonc` into your own. They go together; a test checks that. After that deploy you cannot roll back to 0.57.3 or earlier, so make sure 0.57.3 works for you first.
+- If you do not copy them, nothing changes.
+
 ## [0.57.3] - 2026-12-30
 ### Fixed
 - **`acumatica_run_inquiry`: `endswith(...)` now finds values that Acumatica pads with spaces.** Fixed-width columns (many IDs and codes) are stored with trailing spaces and compared as stored, so `endswith(ItemCode,'AB')` returned `[]` with no error although matching rows existed, and `not endswith(...)` returned rows it should have left out. `normalizeGiFilter()` now trims the column: `endswith(trim(ItemCode),'AB')`. A search text that itself ends in a space, one that is not a plain string, and a column that is already trimmed are left as written. The trimmed form was checked live on 25R2 and 26R2.
