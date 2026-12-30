@@ -13,12 +13,10 @@ prefix tracks the targeted Acumatica release, 2025 R2).
 - `write_mutation` audit entries carry an `outcome` (`preview`, `asked`, `approved`, `declined`, `rejected`, `written`, `failed`) and an `approvalId` that links the steps of one write. If an approval cannot be recorded, nothing is written.
 - Write tools refuse an object or array where a plain value belongs, a redaction placeholder (`[REDACTED]`), values over 255 characters, and record keys with URL characters. They also refuse to run if the "Enable Write Tools" setting cannot be read.
 - `acumatica_create_or_update_customer` compares Acumatica's reply with what was approved and warns about fields it does not confirm. When a write ends without a clear answer (broken connection, server error), it says the record may have been saved.
-- Internal: tool definitions and the per-call wrapper (redaction, audit, rate-limit reply, re-authorization) moved out of `src/index.ts` into `src/tools/tool-catalog.ts`, `call-tool.ts` and `register-tools.ts`, so a second way of serving the tools can share them. This is stage 2 of `docs/mcp-2-plan.md`. Tool names, descriptions, arguments, annotations and replies are unchanged.
 
 ### Added
 - **Optional support for MCP protocol 2026-07-28 ("MCP 2.0"), off by default** (`MCP_2026_ENABLED`, stage 3 of `docs/mcp-2-plan.md`). When it is `"true"`, clients that speak the new version are served on the same `/mcp` address without a session (`src/mcp-2026.ts`); all other clients keep the session path. Same tools, redaction, audit trail and sign-in, with these differences: admin settings apply within about two minutes, the concurrency limit is counted per isolate rather than per session, and requests from a web page on another site are refused. Tried with claude.ai against a sandbox, not in production.
 - Audit entries record the client's protocol version, name and version (`protocolVersion`, `clientName`, `clientVersion`), as reported by the client.
-- Tests that compare the full `tools/list` reply with a saved copy (`test/snapshots/tools-list.json`) and cover the per-call wrapper.
 
 ### Fixed
 - `acumatica_create_or_update_customer` listed address fields that the `Default` endpoint does not have. The address is now `MainContact.Address` with `AddressLine1`, `AddressLine2`, `City`, `State`, `PostalCode` and `Country`; the top-level `Phone1` is gone (use `MainContact.Phone1`).
@@ -26,6 +24,13 @@ prefix tracks the targeted Acumatica release, 2025 R2).
 - SSN- and card-shaped values are now removed from the live log lines (`acumatica_http_call`, `tool_error`) and from error messages in the audit trail, where Acumatica can repeat a filter. Before, only the tool parameters in the audit trail were cleaned.
 - The in-memory copy of the GI registry now expires after a minute, so `acumatica_clear_cache` also takes effect in other running instances. A user without access to the feed GIs no longer switches the GI gate off for other users of the same instance; a failed build is retried after 5 minutes.
 - A temporary R2 failure while reading a schema or documentation index is no longer remembered as "index not available".
+
+## [0.60.0] - 2026-12-30
+### Changed
+- Internal: tool definitions and the per-call wrapper (redaction, audit, rate-limit reply, re-authorization) moved out of `src/index.ts` into `src/tools/tool-catalog.ts`, `call-tool.ts` and `register-tools.ts`, so a second way of serving the tools can share them. This is stage 2 of `docs/mcp-2-plan.md`. Tool names, descriptions, arguments, annotations and replies are unchanged.
+
+### Added
+- Tests that compare the full `tools/list` reply with a saved copy (`test/snapshots/tools-list.json`) and cover the per-call wrapper.
 
 ## [0.59.0] - 2026-12-30
 ### Changed
