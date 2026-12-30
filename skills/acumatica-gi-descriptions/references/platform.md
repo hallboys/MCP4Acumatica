@@ -8,11 +8,13 @@ file is only what bites *this* task.
 
 **`[UNIVERSAL]` An `or` of two `startswith()` predicates can return an empty 200.**
 On the OData GI endpoint, `startswith(X,'A') or startswith(X,'B')` came back with
-an empty body — no error, no rows. Single predicates work; so do `ge`/`lt`
-ranges. This is the same silently-wrong-answer class as an unreported truncation,
+an empty body — no error, no rows. The cause is any text function joined with
+`and`/`or` without a comparison; `startswith(X,'A') eq true or startswith(X,'B') eq true`
+avoids it (`acumatica_run_inquiry` adds the `eq true` itself since 0.57.2). Single
+predicates work; so do `ge`/`lt` ranges. This is the same silently-wrong-answer class as an unreported truncation,
 and it is easy to read as "no matching GIs".
 
-Partition with ranges instead:
+Or partition with ranges:
 
 ```
 GIName ge 'F' and GIName lt 'P'

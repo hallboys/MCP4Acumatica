@@ -48,6 +48,17 @@ test("empty body on a read fails, and explicitly denies 'no records exist'", () 
   assert.match(r.message, /HTTP 200/);
 });
 
+test("empty body on a read points at the filter, the usual cause on a Generic Inquiry", () => {
+  const r = parseAcumaticaJson(200, "", "GET odata/gi/MyInquiry");
+  const msg = (r as { message: string }).message;
+  assert.match(msg, /If the request had a filter/);
+  assert.match(msg, /IsActive eq true/);
+  assert.match(msg, /calculated column/);
+  // A write has no filter, so it must not get this advice.
+  const w = parseAcumaticaJson(200, "", "PUT X", "write");
+  assert.doesNotMatch((w as { message: string }).message, /filter/);
+});
+
 test("whitespace-only body is treated as empty", () => {
   for (const body of [" ", "\n", "\r\n\t "]) {
     const r = parseAcumaticaJson(200, body, "ctx");
