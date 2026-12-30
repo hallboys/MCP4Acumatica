@@ -22,7 +22,10 @@
 	"compatibility_date": "2025-03-01",
 	"compatibility_flags": [
 		"nodejs_compat",
-		"global_fetch_strictly_public"
+		"global_fetch_strictly_public",
+		// Required by agents 0.38+ (uses WeakRef). On by default only from
+		// compatibility_date 2025-05-05; without it every /mcp request returns 500.
+		"enable_weak_ref"
 	],
 
 	// Acumatica instance configuration. Edit these for your deployment

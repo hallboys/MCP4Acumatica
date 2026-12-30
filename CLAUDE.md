@@ -7,7 +7,7 @@ Remote MCP (Model Context Protocol) server on Cloudflare Workers that connects C
 - **License:** Apache 2.0 — Copyright 2026 Hall Boys, Inc.
 - **Copyright header** required on all `.ts` source files: `// Copyright 2026 Hall Boys, Inc.` + `// SPDX-License-Identifier: Apache-2.0`
 - **Git config (this repo only):** `user.email = saratvemuri@hallboys.com`
-- **Current tag:** `25R2-0.57.0`
+- **Current tag:** `25R2-0.57.1`
 - **Deployed at:** `https://mcp4acumatica.hallboys.com` (primary custom domain) / `https://acumatica-mcp.hallboys.com` (legacy alias, kept active during migration) / `https://mcp4acumatica.<account>.workers.dev` (workers.dev fallback)
 - **GitHub:** `https://github.com/hallboys/MCP4Acumatica`
 
@@ -211,7 +211,8 @@ test/                              # Node built-in test runner (node --test, TS 
 ├── docs-search.test.ts            # docs search scoring, Form ID normalization, part-boundary resolution
 ├── docs-ingest.test.ts            # build-docs-index.mjs cleanup/chunking/Form-ID scoping (synthetic fixture)
 ├── odata-v4-errors.test.ts        # GI v4 filter corrections (substringof→contains, captions, ISO dates)
-└── gi-parameters.test.ts          # $metadata Function parsing, parameter refusals (unknown/missing/type), alias path
+├── gi-parameters.test.ts          # $metadata Function parsing, parameter refusals (unknown/missing/type), alias path
+└── wrangler-config.test.ts        # every wrangler*.jsonc enables WeakRef (agents 0.38+ 500s without it)
 
 acumatica/                         # Acumatica-side setup package (Apache-2.0) for the GI exposure gate
 ├── MCP4Acumatica-AIDescription.zip # customization project: GIDesign/GIResult custom fields + SM208000 form
@@ -339,7 +340,7 @@ Each entry in `CONFIG_KEYS` (`src/lib/config.ts`) may carry a `defaultValue`, wh
 ## Tech Stack
 
 - **Runtime:** Cloudflare Workers + Durable Objects
-- **MCP:** `agents` SDK 0.21.0 (McpAgent), `@modelcontextprotocol/sdk` 1.30.0
+- **MCP:** `agents` SDK 0.38.1 (McpAgent), `@modelcontextprotocol/sdk` 1.32.2 (pinned exactly: `agents` declares that exact peer version). `@modelcontextprotocol/server` (SDK v2) is a direct dependency only because `agents/mcp` imports it at build time; no code here uses it yet
 - **Auth:** `@cloudflare/workers-oauth-provider`
 - **HTTP routing:** Hono
 - **Language:** TypeScript
@@ -416,6 +417,13 @@ When the user says **"close session"**, perform all of the following:
 
 ## Known Issues / Tech Debt
 
+- **`enable_weak_ref` is required in every wrangler config (agents 0.38+, 0.57.1).** `agents` and
+  MCP SDK v2 use `WeakRef`, which Workers enables by default only from `compatibility_date`
+  2025-05-05; ours is 2025-03-01. Without the flag the worker builds, type-checks and deploys, but
+  **every `/mcp` request returns 500** (`WeakRef is not defined`). `test/wrangler-config.test.ts`
+  checks every `wrangler*.jsonc` in the checkout. A config kept elsewhere (the private deploy-config
+  repo, a fork) needs the flag added by hand. Type checks and unit tests do not catch this kind of
+  break: after an `agents` upgrade, bundle it and make a real `/mcp` call under `wrangler dev`.
 - **The base `Agent` owns the DO's alarm slot (agents 0.21.0+).** Do **not** call
   `ctx.storage.setAlarm()` or override `alarm()` in a class extending `McpAgent`. The base
   `Agent`'s scheduler treats the single DO alarm as its own: it re-arms it from its schedule

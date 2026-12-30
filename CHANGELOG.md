@@ -5,6 +5,14 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.57.1] - 2026-12-26
+### Security
+- Dependency patch release: `agents` 0.21.0 → 0.38.1, `@modelcontextprotocol/sdk` 1.30.0 → 1.32.2, `hono` 4.13.3 → 4.13.28, `zod` 4.4.3 → 4.6.7, plus non-breaking updates to their sub-dependencies. `npm audit --omit=dev` goes from 14 findings (2 critical, 7 high, 5 moderate) to 0. No tool, protocol or authentication behaviour is intended to change; the server still speaks the 2025-era MCP protocol through `McpAgent`.
+
+### Changed
+- **Action needed for existing deployments: add `"enable_weak_ref"` to `compatibility_flags` in your own `wrangler.jsonc`.** The new `agents` version uses `WeakRef`, which Cloudflare enables by default only from `compatibility_date` 2025-05-05. Without the flag the deploy succeeds but every `/mcp` request returns a 500. The tracked template has it; a config created before this release does not. A new test (`test/wrangler-config.test.ts`) checks every `wrangler*.jsonc` in the checkout.
+- `@modelcontextprotocol/server` is now a direct dependency: `agents` imports it at build time but no longer causes npm to install it. `@modelcontextprotocol/sdk` is pinned exactly, because `agents` declares that exact version as its peer.
+
 ## [0.57.0] - 2026-12-19
 ### Added
 - **Host/tenant guard for Acumatica sandbox copies (opt-in).** An Acumatica SaaS sandbox is a copy of the whole live site: it keeps the live tenant's name (usually `Production`), its Connected Application client ids and its users, and only the host differs. Four new optional settings let a deployment prove which site it may talk to: `ACUMATICA_PRODUCTION_HOST` (the live site's host; setting it turns the guard on), `ACUMATICA_ENVIRONMENT` (`production`, the default, or `sandbox`/`non-production`), `ACUMATICA_SANDBOX_HOSTS` (comma-separated exact hosts of sandbox copies) and `ACUMATICA_PRODUCTION_TENANT` (default `Production`). With the guard on, a production deployment must use the production host; a sandbox deployment must never use it, whatever the tenant, and may use the production tenant's name only on a listed sandbox host. Hosts are matched exactly (case, one trailing dot and the port ignored; no wildcards or subdomains). `ACUMATICA_URL` must be https with a host name (not an IP address) and no `user@` part, query or fragment; a client id's `@tenant` must match `ACUMATICA_TENANT`, and a sandbox deployment's client id must have one. Misconfiguration — a guard setting without `ACUMATICA_PRODUCTION_HOST`, a guard setting that is present but blank, a sandbox list naming the production host, a malformed host (including an empty label such as a second trailing dot) — is refused. Known limit: a tenant name containing a space can't be used while the guard is on.
