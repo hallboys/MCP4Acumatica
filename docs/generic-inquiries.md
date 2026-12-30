@@ -137,8 +137,14 @@ Until at least one GI is tagged and the feeds are readable, the gate stays inact
 - **Fixed-width keys trimmed.** Acumatica returns padded key values (`"MAIN01    "`). An equality
   filter still matches them, but they break comparisons outside Acumatica and waste context, so all GI
   output is trimmed before it reaches the model.
-- **Calculated columns are guarded (0.49.0).** A `$filter` referencing a **calculated** column
-  (an `=…` expression in the GI design) makes Acumatica return HTTP 200 with an *empty body* —
+- **Text functions can be combined with other conditions (0.57.2).** Acumatica returns HTTP 200
+  with an *empty body* when a bare `contains`/`startswith`/`endswith` is joined to another
+  condition with `and`/`or`. `run_inquiry` adds the `eq true` that avoids it. This was the cause
+  of every empty reply in a December 2026 log sample. See
+  [OData filtering](odata-filtering.md#generic-inquiries-use-odata-v4).
+- **Calculated columns are guarded (0.49.0).** This is a separate cause of the same symptom.
+  A `$filter` referencing a **calculated** column (an `=…` expression in the GI design) makes
+  Acumatica return HTTP 200 with an *empty body* —
   no error, no rows, indistinguishable from an outage. For curated GIs the registry flags
   expression columns during its `$metadata` alignment: `describe_inquiry` marks them
   `calculated: true`, and `run_inquiry` refuses such a filter before contacting Acumatica,
