@@ -57,7 +57,8 @@ So every class change ships alone, with no behaviour change in the same deploy.
 
 ## 4. Stages
 
-Each stage is its own release: test worker first, then production on the owner's approval.
+Each stage is its own release: test worker first, then production on the owner's approval. Stages 1
+and 6 need two. "Version numbers" below lists them.
 
 ### Stage 0: dependency patch (0.57.1)
 Finish what is open: token refresh on the test worker, then merge and production.
@@ -226,6 +227,27 @@ Deploy B permanently deletes stored session data and cannot be rolled back. Befo
 no session still holds unsent audit entries. Whether deploy A is accepted while the class still has
 stored objects must be checked on the test worker first.
 
+### Version numbers
+
+The version describes this server, not the protocol it speaks, so MCP 2.0 support does not make it
+2.x. Clients negotiate the protocol version when they connect and do not need ours. Each production
+release gets one number, set when that release is prepared:
+
+| Version | Contents |
+|---|---|
+| 0.57.1 | Stage 0: dependency patches |
+| 0.58.0 | Stage 1, deploy A: adds the `AuditLog` class, unused |
+| 0.59.0 | Stage 1, deploy B: uses it |
+| 0.60.0 | Stage 2: shared tool layer, no change for users |
+| 0.61.0 | Stage 3: protocol 2026-07-28 available, off by default |
+| 0.62.0 | Stage 4: a person approves every write. **Breaking** for users of write tools |
+| 1.0.0 | 2026-07-28 on by default, proven in production, and `McpAgent` removed (stage 6) |
+
+Fixes between these take a patch number, and an unplanned feature release moves the later numbers
+up. Stage 5 and deploy A of stage 6 get the next free 0.x numbers; deploy B is 1.0.0. Until then,
+breaking changes come in a minor release and the changelog must say so. From 0.61.0 on, the README
+and release notes state which protocol versions are supported and that 2026-07-28 is optional.
+
 ## 5. Client test matrix
 
 | Client | 2.0 support | Before stage 3 reaches production |
@@ -245,7 +267,7 @@ proven per client by testing.
 | Claude moves to 2.0 as soon as it is on, and something is wrong | Turn `MCP_2026_ENABLED` off. Whether Claude falls back at once or needs a reconnect is **unknown**: test it in stage 3. |
 | Two paths drift apart | The shared layer from stage 2, plus a test comparing both tool lists. |
 | SDK v2 rejects or rewords something v1 accepted | Snapshot tests, and a real `/mcp` call under `wrangler dev`. Type checks and unit tests missed the `WeakRef` failure in 0.57.1. |
-| Audit entries lost while moving | Stage 1 ships alone and is compared with the worker logs. |
+| Audit entries lost while moving | Stage 1 ships alone, and its audit entries are compared with the worker logs before stage 2 ships. |
 | A bad release after a class change cannot be rolled back past it | Class changes ship alone. |
 
 ## 7. Kept separate: OAuth library 1.x
@@ -258,6 +280,6 @@ first. Do not combine it with any stage above.
 ## 8. Decisions
 
 **Made:** the audit log gets its own Durable Object, the work goes through stage 4, and clients that
-cannot ask a person get a preview only.
+cannot ask a person get a preview only. Versions stay at 0.x until `McpAgent` is gone.
 
 **Open:** which clients are in use besides Claude? This sets the test list.
