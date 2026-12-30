@@ -1,6 +1,6 @@
 # MCP4Acumatica -- Tool Reference
 
-Complete specification for all 51 tools available in the MCP4Acumatica (v0.57.1).
+Complete specification for all 51 tools available in the MCP4Acumatica (v0.57.2).
 
 > **Tool annotations (0.53.0).** Every tool carries MCP annotations and a human-readable `title`.
 > All tools are `readOnlyHint: true` except the write tools (`readOnlyHint: false`,
@@ -91,6 +91,8 @@ Execute any configured Generic Inquiry (GI) in Acumatica. Use this for custom re
 > **Parameterized GIs (0.56.0):** off by default — with `ACUMATICA_GI_PARAMETERS` unset, a GI with parameters is refused (`parameterized_not_supported`) and left out of `acumatica_list_generic_inquiries`. When enabled, a GI with parameters is called through its `_WithParameters` OData function, never its plain entity set (which would run it with no parameter values and return unfiltered rows with no error). Before contacting Acumatica the tool refuses a call that has no `parameters` argument (the refusal lists the parameters), names an unknown parameter (Acumatica would silently ignore it), leaves a required parameter (**Is Required** on the GI) without a value, or passes a value that doesn't fit its type. Optional parameters left out take the GI's default value; the response wraps the rows as `{ results, parameters: { applied, defaulted } }` so the model can say which defaults applied. If OData `$metadata` can't be read, the tool refuses (`metadata_unavailable`) instead of assuming the GI has no parameters. Every value is sent as an OData parameter alias, which also keeps date-time values (whose `:` the server rejects in a URL path) working. Details: [Generic Inquiries → Parameterized GIs](generic-inquiries.md#parameterized-gis).
 
 > **Truncation semantics:** Same as `acumatica_list_entities` — when results hit the max, the response includes `truncated: true`, `paginationSupported: false`, and `actionRequired` text telling the model to ask the user for a narrower filter rather than calling again. With `ACUMATICA_GI_COUNT=true` (Acumatica 2026 R2 or later), the envelope also carries the exact `totalCount` and `mayBeComplete: false`, and a result at the cap that is in fact complete is returned without the envelope.
+
+> **Text functions combined with other conditions (0.57.2):** on the Generic Inquiry endpoint a bare `contains`/`startswith`/`endswith` joined with `and`/`or` makes Acumatica return HTTP 200 with an *empty body*. The tool adds the `eq true` that avoids this, so write the functions with or without it. A true/false *column* is not rewritten and needs an explicit comparison (`IsActive eq true`). See [OData filtering](odata-filtering.md#generic-inquiries-use-odata-v4).
 
 > **Calculated columns are refused in filters (0.49.0):** a `$filter` referencing a **calculated** GI column (an `=…` expression in the inquiry design) makes Acumatica return HTTP 200 with an *empty body* — not an error, not an empty list. For curated GIs the registry flags expression columns, and this tool refuses such a filter **before contacting Acumatica**, returning an `invalid_filter` envelope naming the offending columns and listing the stored `filterableFields` to rewrite against. Filter on stored columns (keys, dates, statuses, codes) and apply conditions on calculated columns to the returned rows client-side. See [OData filtering](odata-filtering.md).
 

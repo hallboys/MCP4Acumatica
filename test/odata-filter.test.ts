@@ -13,7 +13,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert";
-import { normalizeODataFilter } from "../src/lib/odata-filter.ts";
+import { normalizeODataFilter, normalizeGiFilter } from "../src/lib/odata-filter.ts";
+import { filterReferencedColumns } from "../src/lib/odata-v4-errors.ts";
 
 test("substringof: strips trailing 'eq true'", () => {
   assert.equal(
@@ -77,4 +78,174 @@ test("a plain boolean field comparison is NOT touched", () => {
 test("undefined / empty pass through unchanged", () => {
   assert.equal(normalizeODataFilter(undefined), undefined);
   assert.equal(normalizeODataFilter(""), "");
+});
+
+test("v3 path never gains `eq true`, and leaves contains() alone", () => {
+  for (const f of [
+    "startswith(VendorID,'A-') and Status eq 'Active'",
+    "contains(Description,'x') eq true and Status eq 'Active'",
+  ]) {
+    assert.equal(normalizeODataFilter(f), f);
+  }
+});
+
+// ── normalizeGiFilter: Generic Inquiries (OData v4) ──────────────────────
+// On the GI endpoint the rule is reversed: a bare text function joined with
+// and/or returns HTTP 200 with an empty body, and `eq true` fixes it. The
+// expected strings marked "live" are forms verified against 25R2 (2026-12-30);
+// see normalizeGiFilter's comment for exactly which.
+
+const gi = (input: string, expected: string) => assert.equal(normalizeGiFilter(input), expected);
+const giUnchanged = (input: string) => gi(input, input);
+
+test("GI: each text function joined with `and` gains `eq true` (live)", () => {
+  for (const fn of ["contains", "startswith", "endswith"]) {
+    gi(`${fn}(ItemCode,'AB') and Site eq 'EAST'`, `${fn}(ItemCode,'AB') eq true and Site eq 'EAST'`);
+    gi(`Site eq 'EAST' and ${fn}(ItemCode,'AB')`, `Site eq 'EAST' and ${fn}(ItemCode,'AB') eq true`);
+  }
+});
+
+test("GI: a lone text function gains `eq true` too (live)", () => {
+  gi("contains(ItemCode,'AB')", "contains(ItemCode,'AB') eq true");
+});
+
+test("GI: several functions in one filter, with or (live)", () => {
+  gi(
+    "contains(A,'x') or startswith(B,'y') or endswith(C,'z')",
+    "contains(A,'x') eq true or startswith(B,'y') eq true or endswith(C,'z') eq true"
+  );
+});
+
+test("GI: only the function without a comparison is changed", () => {
+  gi(
+    "contains(A,'x') eq true and contains(B,'y') and contains(C,'z') eq false",
+    "contains(A,'x') eq true and contains(B,'y') eq true and contains(C,'z') eq false"
+  );
+});
+
+test("GI: existing comparisons are kept, not stripped or doubled (live)", () => {
+  giUnchanged("startswith(ItemCode,'AB') eq true and Site eq 'EAST'");
+  giUnchanged("contains(ItemCode,'AB') eq false and Site eq 'EAST'");
+  giUnchanged("contains(ItemCode,'AB') ne true and Site eq 'EAST'");
+  giUnchanged("true eq contains(ItemCode,'AB') and Site eq 'EAST'");
+});
+
+test("GI: applying it twice changes nothing more", () => {
+  for (const f of [
+    "contains(A,'x') and (startswith(B,'y') or C eq 1)",
+    "not contains(A,'x') eq true and B eq 1",
+  ]) {
+    const once = normalizeGiFilter(f);
+    assert.equal(normalizeGiFilter(once), once);
+  }
+});
+
+test("GI: brackets (live)", () => {
+  gi("(contains(A,'x')) and B eq 'y'", "(contains(A,'x') eq true) and B eq 'y'");
+  gi(
+    "(contains(A,'x') or contains(B,'y')) and C eq 'z'",
+    "(contains(A,'x') eq true or contains(B,'y') eq true) and C eq 'z'"
+  );
+});
+
+test("GI: a bracketed group that is itself compared is left alone", () => {
+  giUnchanged("(contains(A,'x')) eq true and B eq 'y'");
+  giUnchanged("true eq (contains(A,'x')) and B eq 'y'");
+  giUnchanged("((contains(A,'x')) or B eq 1) eq true");
+});
+
+test("GI: directly after `not` the function stays bare (live: `eq true` there breaks it)", () => {
+  giUnchanged("not contains(A,'x')");
+  giUnchanged("not contains(A,'x') and B eq 'y'");
+  gi(
+    "not contains(A,'x') and contains(B,'y')",
+    "not contains(A,'x') and contains(B,'y') eq true"
+  );
+});
+
+test("GI: `not f(...) eq true` loses the `eq true`; other comparisons stay", () => {
+  gi("not contains(A,'x') eq true and B eq 'y'", "not contains(A,'x') and B eq 'y'");
+  gi("(not startswith(A,'x') eq true)", "(not startswith(A,'x'))");
+  giUnchanged("not contains(A,'x') eq false and B eq 'y'");
+  giUnchanged("not contains(A,'x') eq true eq true");
+});
+
+test("GI: `not (...)` around a group still rewrites inside it (live)", () => {
+  gi("not (contains(A,'x')) and B eq 'y'", "not (contains(A,'x') eq true) and B eq 'y'");
+  gi("not(contains(A,'x') and B eq 'y')", "not(contains(A,'x') eq true and B eq 'y')");
+});
+
+test("GI: nested calls (live)", () => {
+  gi("contains(tolower(A),'x') and B eq 'y'", "contains(tolower(A),'x') eq true and B eq 'y'");
+  gi(
+    "startswith(trim(toupper(A)),'X') or B eq 'y'",
+    "startswith(trim(toupper(A)),'X') eq true or B eq 'y'"
+  );
+});
+
+test("GI: a text function inside another call is an argument, not a condition", () => {
+  giUnchanged("iif(contains(A,'x'),1,0) eq 1");
+  giUnchanged("Lines/any(l: contains(l/A,'x') and l/B eq 1)");
+});
+
+test("GI: quoted text is never read as syntax", () => {
+  gi("contains(Name,'O''Brien') and B eq 'y'", "contains(Name,'O''Brien') eq true and B eq 'y'");
+  gi("contains(A,'salt and pepper')", "contains(A,'salt and pepper') eq true");
+  gi("contains(A,') eq true or (')", "contains(A,') eq true or (') eq true");
+  gi("contains(A,'''') and B eq ''", "contains(A,'''') eq true and B eq ''");
+  giUnchanged("Memo eq 'contains(A,''x'') and more'");
+  giUnchanged("Memo eq 'startswith(A,B)' and C eq 1");
+});
+
+test("GI: keywords ignore case, as the endpoint does (live); original case is kept", () => {
+  gi("Contains(A,'x') AND B eq 'y'", "Contains(A,'x') eq true AND B eq 'y'");
+  gi("NOT contains(A,'x') EQ TRUE and B eq 'y'", "NOT contains(A,'x') and B eq 'y'");
+  giUnchanged("contains(A,'x') EQ true and B eq 'y'");
+});
+
+test("GI: odd spacing", () => {
+  gi("contains ( A , 'x' )and B eq 1", "contains ( A , 'x' ) eq true and B eq 1");
+  gi("  contains(A,'x')\n and B eq 1 ", "  contains(A,'x') eq true\n and B eq 1 ");
+});
+
+test("GI: filters without a text function are unchanged", () => {
+  for (const f of [
+    "Status eq 'Open' and (Amount gt -100.5 or CreatedOn ge 2026-01-01T00:00:00Z)",
+    "Site in ('EAST','WEST')",
+    "IsActive eq true and tolower(A) eq 'x'",
+    "contains eq 'x' and startswith ne 1", // columns that share a function's name
+    "Montant_Été gt 5",
+  ]) {
+    giUnchanged(f);
+  }
+});
+
+test("GI: filters that can't be parsed with certainty are sent unchanged", () => {
+  for (const f of [
+    "contains(A,'x' and B eq 1",
+    "contains(A,'x')) and B eq 1",
+    "contains(A,'x) and B eq 1",
+    "contains(Name,'O'Brien') and B eq 'y'",
+    "contains(N,'O'Brien') and contains(M,'D'Arcy')",
+    "contains(A,\"x\") and B eq 1",
+    "contains(A,'x') && B eq 1",
+    "contains(A,'x') B eq 1",
+    "contains(A,'x');",
+  ]) {
+    giUnchanged(f);
+  }
+});
+
+test("GI: undefined / empty pass through unchanged", () => {
+  assert.equal(normalizeGiFilter(undefined), undefined);
+  assert.equal(normalizeGiFilter(""), "");
+});
+
+test("GI: the calculated-column check still sees the real columns afterwards", () => {
+  const normalized = normalizeGiFilter("contains(Descr,'Amount') and Amount gt 5")!;
+  assert.deepEqual(filterReferencedColumns(normalized, ["Amount", "Descr"]), ["Descr", "Amount"]);
+  assert.deepEqual(
+    filterReferencedColumns(normalizeGiFilter("contains(tolower(Descr),'x')")!, ["Amount", "Descr"]),
+    ["Descr"]
+  );
 });

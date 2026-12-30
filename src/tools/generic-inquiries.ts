@@ -4,7 +4,7 @@
 import type { AppEnv } from "../types/acumatica";
 import { AcumaticaClient } from "../lib/acumatica-client";
 import { getConfig, parsePositiveIntConfig, validateStringArg } from "../lib/config";
-import { normalizeODataFilter } from "../lib/odata-filter";
+import { normalizeGiFilter } from "../lib/odata-filter";
 import { cleanGiRows } from "../lib/gi-rows";
 import { checkGiGate } from "../lib/gi-registry";
 import { parseEdmxFunctions, planGiRequest, describeParam } from "../lib/gi-parameters";
@@ -97,12 +97,10 @@ export async function handleRunInquiry(
   const requestedTop = args.topN ?? 100;
   const effectiveTop = Math.min(requestedTop, MAX_TOP);
 
-  // normalizeODataFilter strips `substringof|startswith|endswith(...) eq true`.
-  // That workaround is motivated by the CONTRACT-REST (v3) parser; this endpoint
-  // is v4, where `f(...) eq true` is legal anyway. Kept because it is harmless
-  // here (a bare boolean function is equally valid in v4) and because dropping it
-  // would silently change behavior for filters already in use.
-  const filterExpression = normalizeODataFilter(args.filterExpression);
+  // A bare contains/startswith/endswith joined with and/or makes this endpoint
+  // return an empty body; `eq true` fixes it. This is the reverse of the v3
+  // rule acumatica_list_entities needs, so don't use normalizeODataFilter here.
+  const filterExpression = normalizeGiFilter(args.filterExpression);
 
   // Pre-flight: a $filter that references a CALCULATED column (an `=…`
   // expression in the GI design) makes Acumatica return HTTP 200 with an empty
@@ -110,8 +108,6 @@ export async function handleRunInquiry(
   // anomaly after the fact. The registry knows which columns are expressions
   // (flagged during the positional alignment), so refuse before calling
   // Acumatica and hand the model the stored columns to rewrite against.
-  // Production logs attribute ~14% of tool errors to exactly this (279
-  // empty-body occurrences, 259 of them in run_inquiry).
   if (filterExpression && gate.entry?.fields?.length) {
     const calculated = gate.entry.fields.filter((f) => f.expression).map((f) => f.name);
     const offending = filterReferencedColumns(filterExpression, calculated);
