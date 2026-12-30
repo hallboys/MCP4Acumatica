@@ -236,6 +236,7 @@ release gets one number, set when that release is prepared:
 | Version | Contents |
 |---|---|
 | 0.57.1 | Stage 0: dependency patches |
+| 0.57.2, 0.57.3 | Text search fixes, not part of this plan |
 | 0.58.0 | Stage 1, deploy A: adds the `AuditLog` class, unused |
 | 0.59.0 | Stage 1, deploy B: uses it |
 | 0.60.0 | Stage 2: shared tool layer, no change for users |

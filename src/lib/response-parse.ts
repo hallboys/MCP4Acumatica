@@ -75,12 +75,13 @@ export function parseAcumaticaJson<T>(
         `Acumatica returned HTTP ${status} with an empty response body for ${context}. ` +
         `This is NOT the same as "no matching records" — a query with no results ` +
         `returns an empty list, not an empty body — so do not report to the user ` +
-        `that no records exist. It usually means the request was accepted but the ` +
-        `inquiry or entity produced nothing serializable (a Generic Inquiry that ` +
-        `errored internally, or one whose result set could not be built). ` +
-        `Retry once; if it repeats, the inquiry/entity itself needs attention in ` +
-        `Acumatica — tell the user rather than retrying further or substituting a ` +
-        `different query.`,
+        `that no records exist. If the request had a filter, suspect the filter: a ` +
+        `Generic Inquiry answers this way when a condition that is not a comparison ` +
+        `is joined with and/or (write a boolean column as "IsActive eq true", not ` +
+        `"IsActive"), or when the filter uses a calculated column. Correct it, or try ` +
+        `each condition on its own to find the one that fails. If there was no filter, ` +
+        `or no condition is at fault: Retry once; if it repeats, the inquiry/entity ` +
+        `itself needs attention in Acumatica — tell the user rather than retrying further.`,
     };
   }
 
