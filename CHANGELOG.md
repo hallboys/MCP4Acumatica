@@ -14,7 +14,7 @@ prefix tracks the targeted Acumatica release, 2025 R2).
 - Write tools refuse an object or array where a plain value belongs, a redaction placeholder (`[REDACTED]`), values over 255 characters, and record keys with URL characters. They also refuse to run if the "Enable Write Tools" setting cannot be read.
 - `acumatica_create_or_update_customer` compares Acumatica's reply with what was approved and warns about fields it does not confirm. When a write ends without a clear answer (broken connection, server error), it says the record may have been saved.
 - **Audit logging moved out of the MCP session object into its own per-user Durable Object, `AuditLog`** (binding `AUDIT_LOG`). Entries are saved durably before a tool call returns and written to R2 about 15 seconds later, in the same `do-logs/` layout, so the admin log viewer is unchanged. If R2 is unavailable the object keeps retrying every 30 seconds. A tool call waits at most 2.5 seconds for the object, then uses the session buffer. This is stage 1 of `docs/mcp-2-plan.md` and does not change any tool or the MCP protocol.
-- **Existing deployments: nothing breaks if you do nothing.** Without the new binding, logging keeps using the session object as before. To adopt it, copy the `AUDIT_LOG` binding and the `AuditLog` migration entry (use your next unused tag) from the tracked `wrangler.jsonc`. Cloudflare does not allow a rollback past a deploy that adds a Durable Object class, so on a deployment you may need to roll back, deploy the release that only adds the class first, then the one that uses it.
+- **Existing deployments: nothing breaks if you do nothing.** Without the new binding, logging keeps using the session object as before. To adopt it, copy the `AUDIT_LOG` binding and the `AuditLog` migration entry (use your next unused tag) from the tracked `wrangler.jsonc`. Cloudflare does not allow a rollback past a deploy that adds a Durable Object class, so on a deployment you may need to roll back, deploy 0.58.0 (which only adds the class) first, then this release.
 
 - Internal: tool definitions and the per-call wrapper (redaction, audit, rate-limit reply, re-authorization) moved out of `src/index.ts` into `src/tools/tool-catalog.ts`, `call-tool.ts` and `register-tools.ts`, so a second way of serving the tools can share them. This is stage 2 of `docs/mcp-2-plan.md`. Tool names, descriptions, arguments, annotations and replies are unchanged.
 
@@ -34,6 +34,15 @@ prefix tracks the targeted Acumatica release, 2025 R2).
 - A failure while storing audit entries no longer turns a completed tool call, including a committed write, into an error.
 - Entries logged just before midnight UTC are now filed under their own day instead of the next one.
 - An audit entry too large to store is shortened and marked `truncated` instead of failing the tool call.
+
+## [0.58.0] - 2026-12-30
+### Added
+- **`AuditLog` Durable Object class, its `AUDIT_LOG` binding and its migration entry. Nothing uses it yet**, so this release changes no behaviour. It is the first half of stage 1 of `docs/mcp-2-plan.md`: a later release will send audit entries to it. Cloudflare does not allow a rollback past a deploy that adds a Durable Object class, so the class ships before the code that calls it.
+- `docs/mcp-2-plan.md`: the staged plan for MCP protocol 2026-07-28.
+
+### Existing deployments
+- To adopt the class, copy the `AUDIT_LOG` binding and the `AuditLog` migration entry (use your next unused tag) from the tracked `wrangler.jsonc` into your own. They go together; a test checks that. After that deploy you cannot roll back to 0.57.1 or earlier, so make sure 0.57.1 works for you first.
+- If you do not copy them, nothing changes.
 
 ## [0.57.1] - 2026-12-26
 ### Security
