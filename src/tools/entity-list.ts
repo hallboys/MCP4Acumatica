@@ -4,7 +4,7 @@
 import type { AppEnv } from "../types/acumatica";
 import { AcumaticaClient, AcumaticaApiError, unwrapFields } from "../lib/acumatica-client";
 import { getConfig, parsePositiveIntConfig, validateStringArg } from "../lib/config";
-import { normalizeODataFilter } from "../lib/odata-filter";
+import { normalizeODataFilter, endsWithWarning } from "../lib/odata-filter";
 import {
   getComplexEntityInfo,
   getFilterErrorKind,
@@ -180,9 +180,11 @@ export async function handleListEntities(
       );
 
       const unwrapped = Array.isArray(results) ? results.map(unwrapFields) : unwrapFields(results);
+      const missed = endsWithWarning(filterExpression, unwrapped);
       return {
         results: unwrapped,
-        warning: `The selectFields parameter caused an Acumatica error and was removed. Some entities do not support $select with certain field names. Use acumatica_describe_entity to discover valid field names.`,
+        ...(missed ? { possibleFalseNegative: true } : {}),
+        warning: (missed ? missed + " " : "") + `The selectFields parameter caused an Acumatica error and was removed. Some entities do not support $select with certain field names. Use acumatica_describe_entity to discover valid field names.`,
       };
     }
     throw error;
@@ -216,6 +218,9 @@ export async function handleListEntities(
         `Verify with ${keyedSuggestion}, or use a Generic Inquiry (acumatica_list_generic_inquiries, then acumatica_run_inquiry) for the search.`,
     };
   }
+
+  const missed = endsWithWarning(filterExpression, unwrapped);
+  if (missed) return { results: [], possibleFalseNegative: true, warning: missed };
 
   // Acumatica's contract API does not return a total count, so we cannot
   // distinguish "result set happened to equal the cap" from "more records
