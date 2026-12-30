@@ -7,7 +7,8 @@
  *   - normalizeODataFilter()  contract REST (v3), acumatica_list_entities:
  *                             REMOVES `eq true` from text functions.
  *   - normalizeGiFilter()     Generic Inquiries (v4), acumatica_run_inquiry:
- *                             ADDS `eq true` to text functions.
+ *                             ADDS `eq true` to text functions, and trims the
+ *                             column inside endswith().
  */
 
 /**
@@ -52,6 +53,24 @@ export function normalizeODataFilter(filter: string | undefined): string | undef
   return filter.replace(BOOL_FUNC_EQ_TRUE, "$1($2)");
 }
 
+/**
+ * Contract API (v3) only: the warning for an empty result whose filter calls
+ * endswith(), else null. Acumatica pads fixed-width columns with spaces and
+ * compares them as stored, so endswith() on one finds nothing: HTTP 200 and
+ * `[]`. normalizeGiFilter() can trim the column; the contract API rejects
+ * trim(), so there the miss can only be flagged.
+ */
+export function endsWithWarning(filter: string | undefined, rows: unknown): string | null {
+  if (!filter || !Array.isArray(rows) || rows.length > 0) return null;
+  if (!/\bendswith\s*\(/i.test(filter.replace(/'(?:[^']|'')*'/g, "''"))) return null;
+  return (
+    "0 rows returned for a filter that uses endswith(). Acumatica pads some columns (mostly IDs and codes) with trailing spaces, " +
+    "and endswith() on such a column finds nothing even when matching records exist. This 0 may be a FALSE NEGATIVE; " +
+    "do NOT conclude that no matching record exists. Repeat the search with substringof('needle', Field) in place of endswith(), " +
+    "then keep only the rows whose value ends with the text."
+  );
+}
+
 const TEXT_FUNCTIONS = new Set(["contains", "startswith", "endswith"]);
 
 const COMPARISONS = new Set(["eq", "ne", "gt", "ge", "lt", "le", "in", "has"]);
@@ -86,6 +105,37 @@ function tokenizeFilter(filter: string): FilterToken[] | null {
   return tokens;
 }
 
+interface FilterEdit {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/** Edits that turn `endswith(F,'x')` into `endswith(trim(F),'x')`, or none. */
+function trimColumn(tokens: FilterToken[], open: number, closeOf: Map<number, number>): FilterEdit[] {
+  const close = closeOf.get(open)!;
+  const needle = tokens[close - 1];
+  const comma = close - 2;
+  if (comma <= open + 1 || needle.kind !== "string" || tokens[comma].kind !== ",") return [];
+  if (/\s'$/.test(needle.text)) return [];
+
+  // The first argument must be the only other one, and not already trimmed.
+  let depth = 0;
+  for (let i = open + 1; i < comma; i++) {
+    if (tokens[i].kind === "(") depth++;
+    else if (tokens[i].kind === ")") depth--;
+    else if (tokens[i].kind === "," && depth === 0) return [];
+  }
+  const first = tokens[open + 1];
+  if (first.text === "trim" && closeOf.get(open + 2) === comma - 1) return [];
+
+  const end = tokens[comma - 1].end;
+  return [
+    { start: first.start, end: first.start, text: "trim(" },
+    { start: end, end, text: ")" },
+  ];
+}
+
 /**
  * Generic Inquiry (OData v4) counterpart.
  *
@@ -110,6 +160,14 @@ function tokenizeFilter(filter: string): FilterToken[] | null {
  *
  * Hence the `not` rule: directly after `not` the function stays bare, and an
  * `eq true` already there is dropped (`(not f) eq true` means `not f`).
+ *
+ * endswith() gets one more change. Acumatica pads fixed-width columns with spaces
+ * and compares them as stored, so `endswith(F,'x')` misses every padded value
+ * and `not endswith(F,'x')` returns rows it should not. The column is therefore
+ * trimmed: `endswith(trim(F),'x')`. Verified live on 25R2 (2026-12-30) alone,
+ * with and/or, after `not`, with `eq false` and around tolower(). Left as
+ * written: a search text that itself ends in a space, one that is not a plain
+ * string, and a column that is already trimmed.
  *
  * The filter is tokenized, not pattern-matched, so quoted text and nested calls
  * such as `contains(tolower(F),'a')` are safe. Anything not understood with
@@ -149,19 +207,24 @@ export function normalizeGiFilter(filter: string | undefined): string | undefine
   if (open.length) return filter;
 
   // Collect the edits, then apply them from the end so offsets stay valid.
-  const edits: { start: number; end: number; text: string }[] = [];
+  const edits: FilterEdit[] = [];
   // For each open bracket: may a function inside it be rewritten?
-  const scopes: { close: number; rewritable: boolean }[] = [];
+  const scopes: { close: number; rewritable: boolean; inCall: boolean }[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
     while (scopes.length && scopes[scopes.length - 1].close < i) scopes.pop();
-    const rewritable = scopes.length ? scopes[scopes.length - 1].rewritable : true;
+    const { rewritable, inCall } = scopes[scopes.length - 1] ?? { rewritable: true, inCall: false };
 
     if (tokens[i].kind === "(") {
       const close = closeOf.get(i)!;
       const compared = isWord(tokens[i - 1], COMPARISONS) || isWord(tokens[close + 1], COMPARISONS);
-      scopes.push({ close, rewritable: rewritable && !callBrackets.has(i) && !compared });
+      const isCall = callBrackets.has(i);
+      scopes.push({ close, rewritable: rewritable && !isCall && !compared, inCall: inCall || isCall });
       continue;
+    }
+
+    if (!inCall && tokens[i].kind === "word" && tokens[i].text === "endswith" && callBrackets.has(i + 1)) {
+      edits.push(...trimColumn(tokens, i + 1, closeOf));
     }
 
     if (!rewritable || !isWord(tokens[i], TEXT_FUNCTIONS) || !callBrackets.has(i + 1)) continue;

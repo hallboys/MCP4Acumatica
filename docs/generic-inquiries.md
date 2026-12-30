@@ -142,6 +142,8 @@ Until at least one GI is tagged and the feeds are readable, the gate stays inact
   condition with `and`/`or`. `run_inquiry` adds the `eq true` that avoids it. This was the cause
   of every empty reply in a December 2026 log sample. See
   [OData filtering](odata-filtering.md#generic-inquiries-use-odata-v4).
+- **`endswith` works on padded columns (0.57.3).** Fixed-width values are stored with trailing
+  spaces, so a plain `endswith` found nothing on them. `run_inquiry` trims the column in the filter.
 - **Calculated columns are guarded (0.49.0).** This is a separate cause of the same symptom.
   A `$filter` referencing a **calculated** column (an `=…` expression in the GI design) makes
   Acumatica return HTTP 200 with an *empty body* —

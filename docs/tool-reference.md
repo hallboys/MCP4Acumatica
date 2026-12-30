@@ -1,6 +1,6 @@
 # MCP4Acumatica -- Tool Reference
 
-Complete specification for all 51 tools available in the MCP4Acumatica (v0.57.2).
+Complete specification for all 51 tools available in the MCP4Acumatica (v0.57.3).
 
 > **Tool annotations (0.53.0).** Every tool carries MCP annotations and a human-readable `title`.
 > All tools are `readOnlyHint: true` except the write tools (`readOnlyHint: false`,
@@ -93,6 +93,8 @@ Execute any configured Generic Inquiry (GI) in Acumatica. Use this for custom re
 > **Truncation semantics:** Same as `acumatica_list_entities` — when results hit the max, the response includes `truncated: true`, `paginationSupported: false`, and `actionRequired` text telling the model to ask the user for a narrower filter rather than calling again. With `ACUMATICA_GI_COUNT=true` (Acumatica 2026 R2 or later), the envelope also carries the exact `totalCount` and `mayBeComplete: false`, and a result at the cap that is in fact complete is returned without the envelope.
 
 > **Text functions combined with other conditions (0.57.2):** on the Generic Inquiry endpoint a bare `contains`/`startswith`/`endswith` joined with `and`/`or` makes Acumatica return HTTP 200 with an *empty body*. The tool adds the `eq true` that avoids this, so write the functions with or without it. A true/false *column* is not rewritten and needs an explicit comparison (`IsActive eq true`). See [OData filtering](odata-filtering.md#generic-inquiries-use-odata-v4).
+
+> **`endswith` on padded columns (0.57.3):** Acumatica stores many IDs and codes with trailing spaces, so a plain `endswith` finds nothing on them. The tool trims the column in the filter (`endswith(trim(Field),'x')`). `acumatica_list_entities` can't do this and returns `possibleFalseNegative: true` with an empty `endswith` result instead.
 
 > **Calculated columns are refused in filters (0.49.0):** a `$filter` referencing a **calculated** GI column (an `=…` expression in the inquiry design) makes Acumatica return HTTP 200 with an *empty body* — not an error, not an empty list. For curated GIs the registry flags expression columns, and this tool refuses such a filter **before contacting Acumatica**, returning an `invalid_filter` envelope naming the offending columns and listing the stored `filterableFields` to rewrite against. Filter on stored columns (keys, dates, statuses, codes) and apply conditions on calculated columns to the returned rows client-side. See [OData filtering](odata-filtering.md).
 
