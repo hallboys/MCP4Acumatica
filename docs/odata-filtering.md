@@ -17,9 +17,10 @@ The MCP4Acumatica uses OData query parameters for filtering, sorting, field sele
 > | `contains` | ❌ 500 | ✅ |
 > | `startswith` / `endswith` | ✅ | ✅ |
 > | `tolower` / `toupper` | ❌ 500 | ✅ |
+> | Text function with `and` / `or` | bare; `eq true` returns nothing | needs `eq true` (the MCP adds it) |
 > | Date literal | `datetimeoffset'2026-01-01'` | `2026-01-01T00:00:00Z` |
 >
-> *All rows verified live against a 25R2 instance, 2026-07-31.*
+> *All rows verified live against a 25R2 instance, 2026-07-31; the `run_inquiry` side of the `and` / `or` row 2026-12-30.*
 
 ## Table of Contents
 
@@ -65,7 +66,9 @@ The `filterExpression` parameter maps to OData `$filter`. Use it to return only 
 | `substringof('value', field)` | Contains (case-insensitive). **Note the reversed argument order — needle first.** | `substringof('widget', Description)` |
 
 > **Write the boolean functions BARE — do not append `eq true`:**
-> Use `substringof('widget', Description)`, **not** `substringof('widget', Description) eq true`. Acumatica's contract-REST parser silently returns an empty set (HTTP 200, no error) for the compared form, even though it's valid OData v3. The MCP normalizes this for you — it strips a trailing `eq true` off `substringof`/`startswith`/`endswith` before sending — but pass the bare form to be safe. `eq false` is left as-is: the only equivalent negation (`not substringof(...)`) is rejected by Acumatica with a 500, so there is no reliable "does not contain" filter on the contract API.
+> Use `substringof('widget', Description)`, **not** `substringof('widget', Description) eq true`. Acumatica's contract-REST parser silently returns an empty set (HTTP 200, no error) for the compared form, even though it's valid OData v3. The MCP normalizes this for you — it strips a trailing `eq true` off `substringof`/`startswith`/`endswith` before sending — but pass the bare form to be safe. (Generic Inquiries need the opposite; see [below](#generic-inquiries-use-odata-v4).) `eq false` is left as-is: the only equivalent negation (`not substringof(...)`) is rejected by Acumatica with a 500, so there is no reliable "does not contain" filter on the contract API.
+
+> **`endswith` misses padded columns:** Acumatica pads many IDs and codes with trailing spaces, so `endswith(WarehouseID, 'EAST')` can return nothing although a match exists. The contract API rejects `trim()`, so the MCP can't correct this; an empty `endswith` result carries `possibleFalseNegative: true` instead. Use `substringof('EAST', WarehouseID)` and keep the rows that end with the text.
 
 > **Unsupported — these return a 500:**
 > - `contains(field, 'value')` — this is OData v4 syntax. Acumatica's contract-based REST API is v3. Use `substringof` instead.
@@ -315,14 +318,41 @@ CreatedOn gt datetimeoffset'2024-01-01'        -- v3 syntax; "Unrecognized 'Edm.
 **`tolower` / `toupper` work here** (they 500 on `list_entities`), so case-insensitive matching can
 be explicit: `contains(tolower(Description),'bad')`.
 
-**`startswith` / `endswith` are identical in both dialects**, so those are safe to carry across.
+**`startswith` / `endswith` are written the same way in both dialects**, so those are safe to carry
+across.
+
+**`endswith` and padded columns.** Acumatica stores fixed-width columns (many IDs and codes) with
+trailing spaces and compares them as stored, so a plain `endswith` on one returns `[]` with no error.
+Since 0.57.3 `acumatica_run_inquiry` trims the column for you: `endswith(ItemCode,'AB')` is sent as
+`endswith(trim(ItemCode),'AB')`. A search text that itself ends in a space is left as written.
+Checked on 25R2 and 26R2. The contract API rejects `trim()`; see [String Functions](#string-functions).
+
+**A text function joined with `and` / `or` needs `eq true`; the MCP adds it.** When a condition that
+is not a comparison is joined to another one, Acumatica returns HTTP 200 with an *empty response
+body*: not an error, and not an empty list.
+
+```
+contains(ItemCode,'AB')                                  -- works
+contains(ItemCode,'AB') and Site eq 'EAST'               -- HTTP 200, empty body
+contains(ItemCode,'AB') eq true and Site eq 'EAST'       -- works
+contains(ItemCode,'AB') eq false and Site eq 'EAST'      -- works ("does not contain")
+not contains(ItemCode,'AB') and Site eq 'EAST'           -- works
+not contains(ItemCode,'AB') eq true and Site eq 'EAST'   -- HTTP 200, empty body
+IsActive and Site eq 'EAST'                              -- HTTP 200, empty body
+IsActive eq true and Site eq 'EAST'                      -- works
+```
+
+Since 0.57.2 `acumatica_run_inquiry` adds `eq true` to every `contains` / `startswith` / `endswith`
+that has no comparison, and removes it directly after `not` (which binds tighter than `eq`). A filter
+it can't parse with certainty is sent as written. True/false *columns* are not rewritten, so write
+`IsActive eq true`. Verified on 25R2; not yet checked on 26R2.
 
 **Property names are the inquiry's result-column captions**, not the underlying entity's field
 names, and they are case-sensitive. Use `acumatica_describe_inquiry` to get the exact names — its
 schema comes from the GI registry's `$metadata` resolution, so it is authoritative including any
 `_N` collision suffixes.
 
-**Calculated columns cannot be filtered — the inquiry fails with an empty body.** Many GI columns
+**Calculated columns cannot be filtered — a second, separate cause of the empty body.** Many GI columns
 are expressions rather than stored fields (a sign-normalized `Amount`, a `Balance` computed from two
 history columns, a reformatted period). A `$filter` that references one makes Acumatica return
 HTTP 200 with an *empty response body* — not an error, and not an empty list. Verified on
@@ -339,7 +369,7 @@ its `$metadata` alignment): `acumatica_describe_inquiry` marks them `calculated:
 `acumatica_run_inquiry` refuses a filter that references one *before* calling Acumatica, returning
 an `invalid_filter` envelope that names the offending columns and lists the stored
 (`filterableFields`) alternatives. On an uncurated GI (gate inactive, or a GI whose column
-alignment was refused) no flags exist — there, if a filter that looks correct produces the
+alignment was refused) no flags exist — there, if a filter made only of comparisons produces the
 empty-body error, suspect the numeric/derived column first.
 
 **Dropdown fields return display labels, not internal codes.** A GI projects the *label* Acumatica
