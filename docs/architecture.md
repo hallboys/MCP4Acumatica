@@ -480,8 +480,9 @@ Complex types (`z.record()`, `z.unknown()`, `z.number()`) cause MCP SDK JSON Sch
 
 ```
 src/
-├── index.ts                       # Entry point: OAuthProvider + McpAgent DO; re-exports TokenManager
+├── index.ts                       # Entry point: OAuthProvider + McpAgent DO; re-exports TokenManager, AuditLog
 ├── token-manager.ts               # TokenManager DO — per-user token-refresh serializer
+├── audit-log.ts                   # AuditLog DO — per-user audit log buffer → R2 (not called yet)
 ├── admin/
 │   └── admin-handler.ts           # Admin console: auth, settings, log viewer, preflight
 ├── auth/
@@ -505,6 +506,7 @@ src/
 │   ├── rate-limiter.ts            # Concurrent + per-minute rate limits (configurable)
 │   ├── preflight.ts               # Config diagnostics (admin page + /callback mapping)
 │   ├── logger.ts                  # Structured JSON audit logging
+│   ├── audit-buffer.ts            # Durable audit buffer used by AuditLog (no runtime imports)
 │   └── redact.ts                  # Pattern-based sensitive-field redaction
 ├── platform/
 │   ├── cloudflare-kv-store.ts     # CF adapter for IKeyValueStore
@@ -548,7 +550,7 @@ docs/                              # Markdown docs served at /docs (tool-referen
 | Environment variables | `wrangler.jsonc` `vars` | `ACUMATICA_URL`, `ACUMATICA_ENDPOINT_VERSION` |
 | Secrets | `wrangler secret put` | `ACUMATICA_CLIENT_ID`, `ACUMATICA_CLIENT_SECRET`, `COOKIE_ENCRYPTION_KEY` |
 | KV bindings | `wrangler.jsonc` `kv_namespaces` | `TOKEN_STORE`, `OAUTH_KV` (same namespace) |
-| DO bindings | `wrangler.jsonc` `durable_objects` | `MCP_OBJECT` (must be this name), `TOKEN_MANAGER` |
+| DO bindings | `wrangler.jsonc` `durable_objects` | `MCP_OBJECT` (must be this name), `TOKEN_MANAGER`, `AUDIT_LOG` (not used yet) |
 
 ### Deploy Command
 

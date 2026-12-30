@@ -7,7 +7,7 @@ Remote MCP (Model Context Protocol) server on Cloudflare Workers that connects C
 - **License:** Apache 2.0 — Copyright 2026 Hall Boys, Inc.
 - **Copyright header** required on all `.ts` source files: `// Copyright 2026 Hall Boys, Inc.` + `// SPDX-License-Identifier: Apache-2.0`
 - **Git config (this repo only):** `user.email = saratvemuri@hallboys.com`
-- **Current tag:** `25R2-0.57.1`
+- **Current tag:** `25R2-0.58.0`
 - **Deployed at:** `https://mcp4acumatica.hallboys.com` (primary custom domain) / `https://acumatica-mcp.hallboys.com` (legacy alias, kept active during migration) / `https://mcp4acumatica.<account>.workers.dev` (workers.dev fallback)
 - **GitHub:** `https://github.com/hallboys/MCP4Acumatica`
 
@@ -134,8 +134,9 @@ Old Entra-related secrets (`ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET`, `ENTRA_TENA
 
 ```
 src/
-├── index.ts                       # Entry point — OAuthProvider + AcumaticaMcpServer (McpAgent DO); re-exports TokenManager
+├── index.ts                       # Entry point — OAuthProvider + AcumaticaMcpServer (McpAgent DO); re-exports TokenManager, AuditLog
 ├── token-manager.ts               # TokenManager DO — per-user token-refresh serializer (TOKEN_MANAGER binding)
+├── audit-log.ts                   # AuditLog DO — per-user audit log buffer → R2 (AUDIT_LOG binding, optional); nothing calls it yet
 ├── auth/
 │   ├── acumatica-auth-handler.ts  # Acumatica OAuth flow (/authorize, /callback, /consent, access gate, OIDC discovery)
 │   └── acumatica-oauth.ts         # Token getter shim (→ AppEnv.tokenProvider) + shared refreshAcumaticaToken() helper
@@ -167,6 +168,7 @@ src/
 │   ├── docs-search.ts             # docs-catalog search + chunk resolution (import-free leaf, unit-tested)
 │   ├── rate-limiter.ts            # per-user concurrency + per-minute limits (configurable; runtime-import-free)
 │   ├── logger.ts                  # Structured JSON audit logging (tool, auth, redaction events)
+│   ├── audit-buffer.ts            # AuditBuffer — durable buffer + R2 batching used by AuditLog (import-free leaf, unit-tested)
 │   ├── preflight.ts               # Config diagnostics — admin page + /callback error mapping
 │   └── redact.ts                  # Pattern-based sensitive field redaction
 ├── platform/
@@ -212,7 +214,8 @@ test/                              # Node built-in test runner (node --test, TS 
 ├── docs-ingest.test.ts            # build-docs-index.mjs cleanup/chunking/Form-ID scoping (synthetic fixture)
 ├── odata-v4-errors.test.ts        # GI v4 filter corrections (substringof→contains, captions, ISO dates)
 ├── gi-parameters.test.ts          # $metadata Function parsing, parameter refusals (unknown/missing/type), alias path
-└── wrangler-config.test.ts        # every wrangler*.jsonc enables WeakRef (agents 0.38+ 500s without it)
+├── audit-buffer.test.ts           # AuditBuffer: R2 outage, crash between put and delete, append during a write, storage limits, midnight
+└── wrangler-config.test.ts        # every wrangler*.jsonc enables WeakRef; AUDIT_LOG binding + migration go together
 
 acumatica/                         # Acumatica-side setup package (Apache-2.0) for the GI exposure gate
 ├── MCP4Acumatica-AIDescription.zip # customization project: GIDesign/GIResult custom fields + SM208000 form
@@ -417,6 +420,10 @@ When the user says **"close session"**, perform all of the following:
 
 ## Known Issues / Tech Debt
 
+- **Cloudflare refuses a rollback past a Durable Object class change.** Adding or deleting a class
+  (a new `migrations` entry) makes every earlier version unreachable by `wrangler rollback`. Ship a
+  class change alone: one release that only adds the exported class, binding and migration, then
+  the release that uses it.
 - **`enable_weak_ref` is required in every wrangler config (agents 0.38+, 0.57.1).** `agents` and
   MCP SDK v2 use `WeakRef`, which Workers enables by default only from `compatibility_date`
   2025-05-05; ours is 2025-03-01. Without the flag the worker builds, type-checks and deploys, but
