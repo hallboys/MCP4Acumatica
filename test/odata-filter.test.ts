@@ -13,7 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert";
-import { normalizeODataFilter, normalizeGiFilter } from "../src/lib/odata-filter.ts";
+import { normalizeODataFilter, normalizeGiFilter, endsWithWarning } from "../src/lib/odata-filter.ts";
 import { filterReferencedColumns } from "../src/lib/odata-v4-errors.ts";
 
 test("substringof: strips trailing 'eq true'", () => {
@@ -99,7 +99,7 @@ const gi = (input: string, expected: string) => assert.equal(normalizeGiFilter(i
 const giUnchanged = (input: string) => gi(input, input);
 
 test("GI: each text function joined with `and` gains `eq true` (live)", () => {
-  for (const fn of ["contains", "startswith", "endswith"]) {
+  for (const fn of ["contains", "startswith"]) {
     gi(`${fn}(ItemCode,'AB') and Site eq 'EAST'`, `${fn}(ItemCode,'AB') eq true and Site eq 'EAST'`);
     gi(`Site eq 'EAST' and ${fn}(ItemCode,'AB')`, `Site eq 'EAST' and ${fn}(ItemCode,'AB') eq true`);
   }
@@ -112,7 +112,7 @@ test("GI: a lone text function gains `eq true` too (live)", () => {
 test("GI: several functions in one filter, with or (live)", () => {
   gi(
     "contains(A,'x') or startswith(B,'y') or endswith(C,'z')",
-    "contains(A,'x') eq true or startswith(B,'y') eq true or endswith(C,'z') eq true"
+    "contains(A,'x') eq true or startswith(B,'y') eq true or endswith(trim(C),'z') eq true"
   );
 });
 
@@ -234,6 +234,61 @@ test("GI: filters that can't be parsed with certainty are sent unchanged", () =>
   ]) {
     giUnchanged(f);
   }
+});
+
+// Fixed-width columns are padded with spaces, so endswith() has to trim them.
+test("GI: endswith trims the column, alone, combined and nested (live)", () => {
+  gi("endswith(ItemCode,'AB')", "endswith(trim(ItemCode),'AB') eq true");
+  gi("endswith(ItemCode,'AB') and Site eq 'EAST'", "endswith(trim(ItemCode),'AB') eq true and Site eq 'EAST'");
+  gi("Site eq 'EAST' and (endswith(A,'x') or B eq 1)", "Site eq 'EAST' and (endswith(trim(A),'x') eq true or B eq 1)");
+  gi("endswith(tolower(A),'x')", "endswith(trim(tolower(A)),'x') eq true");
+  gi("endswith ( A , 'x' ) and B eq 1", "endswith ( trim(A) , 'x' ) eq true and B eq 1");
+});
+
+test("GI: endswith trims the result of a function with several arguments", () => {
+  gi("endswith(concat(A,B),'x')", "endswith(trim(concat(A,B)),'x') eq true");
+});
+
+test("GI: endswith is trimmed when negated or compared too (live)", () => {
+  gi("not endswith(A,'x') and B eq 1", "not endswith(trim(A),'x') and B eq 1");
+  gi("endswith(A,'x') eq false and B eq 1", "endswith(trim(A),'x') eq false and B eq 1");
+});
+
+test("GI: endswith trimming together with the other rewrites", () => {
+  gi("not endswith(A,'x') eq true and B eq 1", "not endswith(trim(A),'x') and B eq 1");
+  gi("(endswith(A,'x')) eq true", "(endswith(trim(A),'x')) eq true");
+});
+
+test("GI: endswith is not trimmed twice, nor when that could change its meaning", () => {
+  gi("endswith(trim(A),'x')", "endswith(trim(A),'x') eq true");
+  gi("endswith(A,'x ')", "endswith(A,'x ') eq true"); // asks for the padding
+  gi("endswith(A,B)", "endswith(A,B) eq true");
+  gi("endswith(A)", "endswith(A) eq true");
+  gi("endswith(A,B,'x')", "endswith(A,B,'x') eq true");
+  giUnchanged("iif(endswith(A,'x'),1,0) eq 1");
+  giUnchanged("Memo eq 'endswith(A,''x'')'");
+  giUnchanged("endswith(A,'x' and B eq 1");
+  gi("endswith(concat(trim(A),trim(B)),'x')", "endswith(trim(concat(trim(A),trim(B))),'x') eq true");
+});
+
+test("GI: trimming is stable when applied twice", () => {
+  for (const f of ["endswith(A,'x') and not endswith(tolower(B),'y')", "endswith(A,'x') or C eq 1"]) {
+    const once = normalizeGiFilter(f);
+    assert.equal(normalizeGiFilter(once), once);
+  }
+});
+
+test("v3: endswith is not trimmed (the contract API rejects trim)", () => {
+  assert.equal(normalizeODataFilter("endswith(SiteID,'x') and B eq 1"), "endswith(SiteID,'x') and B eq 1");
+});
+
+test("v3: an empty endswith() result carries a warning, nothing else does", () => {
+  assert.match(endsWithWarning("Active eq true and EndsWith (SiteID,'x')", [])!, /FALSE NEGATIVE/);
+  assert.equal(endsWithWarning("endswith(SiteID,'x')", [{ SiteID: "AX" }]), null);
+  assert.equal(endsWithWarning("startswith(SiteID,'x')", []), null);
+  assert.equal(endsWithWarning("Memo eq 'endswith(a,b)'", []), null);
+  assert.equal(endsWithWarning(undefined, []), null);
+  assert.equal(endsWithWarning("endswith(SiteID,'x')", { error: "x" }), null);
 });
 
 test("GI: undefined / empty pass through unchanged", () => {

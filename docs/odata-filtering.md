@@ -68,6 +68,8 @@ The `filterExpression` parameter maps to OData `$filter`. Use it to return only 
 > **Write the boolean functions BARE — do not append `eq true`:**
 > Use `substringof('widget', Description)`, **not** `substringof('widget', Description) eq true`. Acumatica's contract-REST parser silently returns an empty set (HTTP 200, no error) for the compared form, even though it's valid OData v3. The MCP normalizes this for you — it strips a trailing `eq true` off `substringof`/`startswith`/`endswith` before sending — but pass the bare form to be safe. (Generic Inquiries need the opposite; see [below](#generic-inquiries-use-odata-v4).) `eq false` is left as-is: the only equivalent negation (`not substringof(...)`) is rejected by Acumatica with a 500, so there is no reliable "does not contain" filter on the contract API.
 
+> **`endswith` misses padded columns:** Acumatica pads many IDs and codes with trailing spaces, so `endswith(WarehouseID, 'EAST')` can return nothing although a match exists. The contract API rejects `trim()`, so the MCP can't correct this; an empty `endswith` result carries `possibleFalseNegative: true` instead. Use `substringof('EAST', WarehouseID)` and keep the rows that end with the text.
+
 > **Unsupported — these return a 500:**
 > - `contains(field, 'value')` — this is OData v4 syntax. Acumatica's contract-based REST API is v3. Use `substringof` instead.
 > - `tolower(field)` / `toupper(field)` — Acumatica's filter parser rejects these whether used standalone (`toupper(Status) eq 'OPEN'`) or nested inside other functions (`substringof('X', toupper(CustomerName))`). **`substringof` is already case-insensitive, so no casing helper is needed** — pass the needle in any casing and it will match.
@@ -317,8 +319,13 @@ CreatedOn gt datetimeoffset'2024-01-01'        -- v3 syntax; "Unrecognized 'Edm.
 be explicit: `contains(tolower(Description),'bad')`.
 
 **`startswith` / `endswith` are written the same way in both dialects**, so those are safe to carry
-across. One trap: Acumatica pads some key columns with trailing spaces, so `endswith` on such a
-column returns `[]` with no error. Use `contains` there.
+across.
+
+**`endswith` and padded columns.** Acumatica stores fixed-width columns (many IDs and codes) with
+trailing spaces and compares them as stored, so a plain `endswith` on one returns `[]` with no error.
+Since 0.57.3 `acumatica_run_inquiry` trims the column for you: `endswith(ItemCode,'AB')` is sent as
+`endswith(trim(ItemCode),'AB')`. A search text that itself ends in a space is left as written.
+Checked on 25R2 and 26R2. The contract API rejects `trim()`; see [String Functions](#string-functions).
 
 **A text function joined with `and` / `or` needs `eq true`; the MCP adds it.** When a condition that
 is not a comparison is joined to another one, Acumatica returns HTTP 200 with an *empty response

@@ -5,6 +5,11 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.57.3] - 2026-12-30
+### Fixed
+- **`acumatica_run_inquiry`: `endswith(...)` now finds values that Acumatica pads with spaces.** Fixed-width columns (many IDs and codes) are stored with trailing spaces and compared as stored, so `endswith(ItemCode,'AB')` returned `[]` with no error although matching rows existed, and `not endswith(...)` returned rows it should have left out. `normalizeGiFilter()` now trims the column: `endswith(trim(ItemCode),'AB')`. A search text that itself ends in a space, one that is not a plain string, and a column that is already trimmed are left as written. The trimmed form was checked live on 25R2 and 26R2.
+- **`acumatica_list_entities`: an empty `endswith(...)` result now carries a warning.** The contract API has the same padding but rejects `trim()`, so the filter can't be fixed there. The reply now has `possibleFalseNegative: true` and says to repeat the search with `substringof` instead of an empty list that looks final. Not covered: `endswith(...) eq false`, or a filter where only some matches are lost, because the result isn't empty.
+
 ## [0.57.2] - 2026-12-30
 ### Fixed
 - **`acumatica_run_inquiry`: text functions now work together with other conditions.** On the Generic Inquiry endpoint (OData v4), a bare `contains(...)`, `startswith(...)` or `endswith(...)` joined with `and`/`or` makes Acumatica return HTTP 200 with an empty body, which the tool reported as an error. Adding `eq true` avoids it. The tool did the opposite: it applied the contract-API (v3) workaround, which removes `eq true`. A new `normalizeGiFilter()` adds `eq true` to text functions that have no comparison. Directly after `not` it leaves the function bare, and removes an `eq true` already there, because `not contains(...) eq true and ...` also fails. It works on tokens rather than a pattern, so quoted text, nested calls and brackets are safe, and a filter it can't parse with certainty is sent unchanged. In a two-day log sample this accounted for every empty reply. Verified on 25R2; not checked on 26R2.
