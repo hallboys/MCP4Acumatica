@@ -5,7 +5,7 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
-## [Unreleased]
+## [0.60.0] - 2026-12-30
 ### Changed
 - Internal: tool definitions and the per-call wrapper (redaction, audit, rate-limit reply, re-authorization) moved out of `src/index.ts` into `src/tools/tool-catalog.ts`, `call-tool.ts` and `register-tools.ts`, so a second way of serving the tools can share them. This is stage 2 of `docs/mcp-2-plan.md`. Tool names, descriptions, arguments, annotations and replies are unchanged.
 
