@@ -495,7 +495,7 @@ src/
 ├── lib/
 │   ├── acumatica-client.ts        # HTTP client, unwrapFields()
 │   ├── acumatica-target.ts        # Host/tenant guard; acumaticaFetch() for every Acumatica request
-│   ├── odata-filter.ts            # normalizeODataFilter()
+│   ├── odata-filter.ts            # normalizeODataFilter() (v3), normalizeGiFilter() (GI, v4)
 │   ├── gi-registry.ts             # GI gate + curated-schema assembly (pure leaf)
 │   ├── gi-registry-build.ts       # getGiRegistry() — lazy registry build + KV cache
 │   ├── gi-rows.ts                 # cleanGiRow/cleanGiRows
