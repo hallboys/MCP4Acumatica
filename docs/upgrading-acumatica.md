@@ -150,7 +150,7 @@ node scripts/upload-indexes.mjs --dir .index/2026R2 --bucket <that worker's inde
 > instance does not have.
 
 Same no-redeploy semantics as the schema index. See
-[Documentation Tools](documentation-tools) for details.
+[Documentation Tools](documentation-tools.md) for details.
 
 ## 4. Clear the runtime metadata cache
 

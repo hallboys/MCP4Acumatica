@@ -394,7 +394,7 @@ Understanding these patterns will help you wire things up correctly.
 | `cache:gi_metadata` | Cached GI OData metadata | 1 hour |
 | `cache:gi_schema:{giName}` | Cached GI field schemas | 1 hour |
 
-The auth handler (Cloudflare-specific) also uses `acumatica_state:{state}` (10 min TTL) and `consent:{id}` (5 min TTL) for OAuth flow state.
+The auth handler (Cloudflare-specific) also uses `acumatica_state:{state}` and `acumatica_state_used:{state}` (10 min TTL) and `consent:{id}` (5 min TTL) for OAuth flow state.
 
 ### Tool Handler Signature
 

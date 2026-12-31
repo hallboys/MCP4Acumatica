@@ -1,6 +1,6 @@
 {
   "name": "mcp4acumatica",
-  "version": "0.62.2",
+  "version": "0.62.3",
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
@@ -24,6 +24,11 @@
   },
   "devDependencies": {
     "typescript": "^5.7.0",
-    "wrangler": "^4.0.0"
+    "wrangler": "^4.177.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "^8.23.4"
+    }
   }
 }

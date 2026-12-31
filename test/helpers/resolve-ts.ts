@@ -9,7 +9,7 @@ import { registerHooks } from "node:module";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    const extensionless = /^\.\.?\//.test(specifier) && !/\.(ts|js|mjs|json)$/.test(specifier);
+    const extensionless = /^\.\.?\//.test(specifier) && !/\.(ts|js|mjs|json|md|sh)$/.test(specifier);
     const fromSource = context.parentURL?.includes("/node_modules/") === false;
     return nextResolve(extensionless && fromSource ? `${specifier}.ts` : specifier, context);
   },

@@ -158,8 +158,8 @@ app's access under their own profile (SM203010) and then ran an inquiry in the s
 - Preparing this test showed two gaps, on both paths and since before 2.0, now fixed: a login that
   Acumatica ends early kept failing until its token expired, and Generic Inquiry tools hid a dead
   login instead of asking for a new sign-in.
-- Seen on the way, not fixed: the browser opened `/callback` twice, dropped the first request, and the
-  second got "Invalid or expired state" (400). Connecting again worked.
+- Seen on the way: the browser opened `/callback` twice, dropped the first request, and the second got
+  "Invalid or expired state" (400). Connecting again worked. Fixed since: the server starts the login over.
 
 **The concurrency cap (2026-12-30, on the test worker, 0.62.1 code, 26R2).** Eight small lookups sent
 at the same moment, with the default cap of 3 and a wait of 2 seconds:
@@ -311,6 +311,7 @@ release gets one number, set when that release is prepared:
 | 0.62.0 | Stage 4: a person approves every write. **Breaking** for users of write tools |
 | 0.62.1 | Fix: a login that Acumatica ends leads to a new sign-in at once |
 | 0.62.2 | Fix: the per-user rate limits hold across chats and isolates; calls wait up to 15 seconds |
+| 0.62.3 | Fix: a return page opened twice no longer ends the sign-in; docs links; `setup.sh` on fresh installs |
 | 1.0.0 | 2026-07-28 on by default, proven in production, and `McpAgent` removed (stage 6) |
 
 Fixes between these take a patch number, and an unplanned feature release moves the later numbers

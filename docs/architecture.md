@@ -135,6 +135,7 @@ Both bindings point to the same physical KV namespace (one namespace, two bindin
 |---------|---------|-------------|-----|
 | `TOKEN_STORE` | Per-user Acumatica OAuth tokens | `user_token:{username}` | None (refreshed on expiry) |
 | `TOKEN_STORE` | Temporary OAuth state during login flow | `acumatica_state:{state}` | 10 minutes |
+| `TOKEN_STORE` | Copy of a used OAuth state, only to start a login over when the browser repeats `/callback` | `acumatica_state_used:{state}` | 10 minutes |
 | `TOKEN_STORE` | Pending consent data during login flow | `consent:{id}` | 5 minutes |
 | `TOKEN_STORE` | Cached metadata (entity schemas, GI lists) | `cache:{key}` | 1–24 hours |
 | `OAUTH_KV` | Used internally by `@cloudflare/workers-oauth-provider` for client registrations and authorization codes | Managed by library | Managed by library |
@@ -293,7 +294,7 @@ All tool invocations and security events are logged as structured JSON via `cons
 |----------|--------|------------|
 | `tool_invocation` | Every MCP tool call | tool, username, endpoint, status, duration |
 | `acumatica_http_call` | Every HTTP roundtrip to Acumatica (one tool call may emit several) | tool, username, endpoint, statusCode, duration |
-| `auth_event` | `login_success`, `login_denied`, `consent_accepted` | eventType, username, reason (if denied) |
+| `auth_event` | `login_success`, `login_denied`, `login_restarted`, `consent_accepted`, `callback_state_mismatch` | eventType, username, reason (if denied or restarted) |
 | `field_redaction` | When sensitive fields are redacted from a response | tool, username, redactedFields, redactedCount |
 | `rate_limit_hit` | When a per-user rate limit rejects a request | tool, username, limit, limitValue, retryAfterSeconds, waitedMs |
 | `write_mutation` | Every step of a write: preview, asked, approved, declined, rejected, written, failed | tool, username, entity, recordKey, fields, dryRun, outcome, approvalId, reason |
@@ -497,7 +498,8 @@ src/
 │   ├── acumatica-auth-handler.ts  # Hono app: OAuth flow, access gate, health, landing
 │   └── acumatica-oauth.ts         # Token getter shim (→ AppEnv.tokenProvider) + refresh helper
 ├── docs/
-│   └── docs-handler.ts            # Hono sub-app: renders markdown docs, mounts admin
+│   ├── docs-handler.ts            # Hono sub-app: serves the docs pages, mounts admin
+│   └── render-markdown.ts         # Markdown → HTML: heading IDs, links between files
 ├── lib/
 │   ├── acumatica-client.ts        # HTTP client, unwrapFields()
 │   ├── acumatica-target.ts        # Host/tenant guard; acumaticaFetch() for every Acumatica request

@@ -89,7 +89,14 @@ if ! npx --no-install wrangler --version >/dev/null 2>&1; then
 fi
 ok "wrangler available via npx"
 
-if ! npx wrangler whoami 2>&1 | grep -qi 'logged in\|email\|account'; then
+# Every wrangler command first checks wrangler.jsonc, and the template's empty KV
+# ids fail that check. Until the real ids are written, wrangler runs in an empty
+# folder outside the repo.
+NO_CONFIG_DIR="$(mktemp -d)"
+
+# Match only this phrase: wrangler's banner and its logged-out text mention
+# "account" too.
+if ! npx wrangler whoami --cwd "$NO_CONFIG_DIR" 2>&1 | grep -i 'you are logged in' >/dev/null; then
   warn "You may not be logged in to wrangler. Run:  npx wrangler login"
   printf "Continue anyway? [y/N] "
   read -r reply
@@ -191,11 +198,11 @@ fi
 
 if [ -z "$KV_ID" ]; then
   hint "Creating KV namespace 'TOKEN_STORE'…"
-  CREATE_OUT="$(npx wrangler kv namespace create TOKEN_STORE 2>&1 || true)"
-  KV_ID="$(echo "$CREATE_OUT" | grep -oE '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]{32}"' | grep -oE '[a-f0-9]{32}' | head -n1)"
+  CREATE_OUT="$(npx wrangler kv namespace create TOKEN_STORE --cwd "$NO_CONFIG_DIR" 2>&1 || true)"
+  KV_ID="$(echo "$CREATE_OUT" | grep -oE '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]{32}"' | grep -oE '[a-f0-9]{32}' | head -n1 || true)"
   if [ -z "$KV_ID" ]; then
     # Older wrangler format: id = "…"
-    KV_ID="$(echo "$CREATE_OUT" | grep -oE 'id[[:space:]]*=[[:space:]]*"[a-f0-9]{32}"' | grep -oE '[a-f0-9]{32}' | head -n1)"
+    KV_ID="$(echo "$CREATE_OUT" | grep -oE 'id[[:space:]]*=[[:space:]]*"[a-f0-9]{32}"' | grep -oE '[a-f0-9]{32}' | head -n1 || true)"
   fi
   if [ -z "$KV_ID" ]; then
     err "Failed to parse KV namespace ID from wrangler output:"
@@ -211,7 +218,7 @@ fi
 step "Cloudflare R2 buckets"
 
 for R2_BUCKET in "mcp4acumatica-logs" "mcp4acumatica-index"; do
-  R2_OUT="$(npx wrangler r2 bucket create "$R2_BUCKET" 2>&1 || true)"
+  R2_OUT="$(npx wrangler r2 bucket create "$R2_BUCKET" --cwd "$NO_CONFIG_DIR" 2>&1 || true)"
   if echo "$R2_OUT" | grep -qi 'created\|success'; then
     ok "Created R2 bucket: $R2_BUCKET"
   elif echo "$R2_OUT" | grep -qi 'already exists\|10004'; then

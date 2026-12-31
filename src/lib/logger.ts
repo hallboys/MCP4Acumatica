@@ -50,7 +50,8 @@ export function logAuthEvent(
     | "login_success"
     | "login_denied"
     | "consent_accepted"
-    | "callback_state_mismatch",
+    | "callback_state_mismatch"
+    | "login_restarted",
   username: string,
   details?: Record<string, unknown>
 ): void {

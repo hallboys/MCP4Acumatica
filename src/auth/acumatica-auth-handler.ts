@@ -1,7 +1,7 @@
 // Copyright 2026 Hall Boys, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { Env } from "../types/acumatica";
 import { docsApp } from "../docs/docs-handler";
 import { logAuthEvent } from "../lib/logger";
@@ -22,6 +22,9 @@ import installScript from "../../install.sh";
 // top-level navigation; Strict would block the cookie.
 const OAUTH_STATE_COOKIE = "acu_oauth_state";
 const OAUTH_STATE_TTL_SECONDS = 600;
+
+// How often one sign-in may be started over by itself (see restartLogin()).
+const MAX_LOGIN_RESTARTS = 2;
 
 // KV TTL for per-user Acumatica tokens. Long enough that normal users
 // don't have to re-auth mid-day, short enough to bound the blast radius
@@ -52,6 +55,12 @@ interface OAuthReqInfo {
   [key: string]: unknown;
 }
 
+/**
+ * KV value of `acumatica_state:{state}`, and of `acumatica_state_used:{state}`
+ * once /callback has used the state up.
+ */
+type StoredState = OAuthReqInfo & { loginRestarts?: number };
+
 /** Data stored in KV while waiting for consent acknowledgment */
 interface PendingConsent {
   oauthReqInfo: OAuthReqInfo;
@@ -63,6 +72,8 @@ interface PendingConsent {
     expires_in: number;
   };
 }
+
+type AuthContext = Context<{ Bindings: AuthEnv }>;
 
 const app = new Hono<{ Bindings: AuthEnv }>();
 
@@ -88,56 +99,21 @@ function guardRefusal(route: string, err: unknown): Response {
   );
 }
 
-// ──────────────────────────────────────────────────────────────
-// Step 1: /authorize — Claude initiates the MCP OAuth flow.
-// Stash the MCP request, redirect straight to Acumatica login.
-// ──────────────────────────────────────────────────────────────
-app.get("/authorize", async (c) => {
-  // Host/tenant guard before anything else: never send a browser to an
-  // Acumatica site this deployment is not allowed to use.
-  try {
-    checkAcumaticaTarget(c.env);
-  } catch (err) {
-    return guardRefusal("/authorize", err);
-  }
-
-  // parseAuthRequest() fetches the CIMD client-metadata document server-side
-  // when the client_id is a URL (Claude.ai/Claude Code use CIMD). If that
-  // fetch fails — the client's metadata endpoint is down (503) or the
-  // client_id is malformed/unfetchable — parseAuthRequest throws. Without
-  // this guard the throw surfaces as an opaque HTTP 500; catch it and return
-  // a diagnosable error instead. A fetch/network failure is an upstream
-  // problem (502); anything else is a bad request (400).
-  let oauthReqInfo;
-  try {
-    oauthReqInfo = await c.env.OAUTH_PROVIDER.parseAuthRequest(c.req.raw);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const clientId = c.req.query("client_id") ?? "(none)";
-    console.log(
-      `authorize_parse_failed client_id=${clientId} error=${msg}`
-    );
-    const looksLikeFetch = /fetch|network|timeout|502|503|504|upstream|unhealthy/i.test(
-      msg
-    );
-    return c.text(
-      looksLikeFetch
-        ? `Could not fetch the OAuth client's metadata document (client_id=${clientId}). ` +
-            `This is usually a temporary outage of the client's metadata endpoint, not this server. ` +
-            `Details: ${msg}`
-        : `Invalid OAuth request: ${msg}`,
-      looksLikeFetch ? 502 : 400
-    );
-  }
-  if (!oauthReqInfo) {
-    return c.text("Invalid OAuth request", 400);
-  }
-
+/**
+ * Send the browser to Acumatica's login, with a fresh single-use `state`.
+ * `loginRestarts` counts how often this sign-in was started over (see
+ * restartLogin()).
+ */
+async function startAcumaticaLogin(
+  c: AuthContext,
+  oauthReqInfo: OAuthReqInfo,
+  loginRestarts: number
+): Promise<Response> {
   const state = crypto.randomUUID();
 
   await c.env.TOKEN_STORE.put(
     `acumatica_state:${state}`,
-    JSON.stringify(oauthReqInfo),
+    JSON.stringify({ ...oauthReqInfo, loginRestarts } satisfies StoredState),
     { expirationTtl: OAUTH_STATE_TTL_SECONDS }
   );
 
@@ -172,6 +148,75 @@ app.get("/authorize", async (c) => {
   );
 
   return c.redirect(acumaticaAuthorizeUrl.toString());
+}
+
+/**
+ * Start the sign-in over when /callback was opened a second time.
+ *
+ * A browser can open /callback, drop that request and open it again (seen
+ * live). By then the first request has used up the state and Acumatica's
+ * one-time code, and its answer is lost. The user is still signed in to
+ * Acumatica, so a new round normally needs no input. The old state and code
+ * are not accepted again. Returns undefined when this sign-in was already
+ * started over MAX_LOGIN_RESTARTS times: a real misconfiguration must end in
+ * its error page, not in a redirect loop.
+ */
+async function restartLogin(
+  c: AuthContext,
+  { loginRestarts = 0, ...oauthReqInfo }: StoredState,
+  reason: string
+): Promise<Response | undefined> {
+  if (loginRestarts >= MAX_LOGIN_RESTARTS) return undefined;
+  logAuthEvent("login_restarted", "unknown", { reason, restart: loginRestarts + 1 });
+  return startAcumaticaLogin(c, oauthReqInfo as OAuthReqInfo, loginRestarts + 1);
+}
+
+// ──────────────────────────────────────────────────────────────
+// Step 1: /authorize — Claude initiates the MCP OAuth flow.
+// Stash the MCP request, redirect straight to Acumatica login.
+// ──────────────────────────────────────────────────────────────
+app.get("/authorize", async (c) => {
+  // Host/tenant guard before anything else: never send a browser to an
+  // Acumatica site this deployment is not allowed to use.
+  try {
+    checkAcumaticaTarget(c.env);
+  } catch (err) {
+    return guardRefusal("/authorize", err);
+  }
+
+  // parseAuthRequest() fetches the CIMD client-metadata document server-side
+  // when the client_id is a URL (Claude.ai/Claude Code use CIMD). If that
+  // fetch fails — the client's metadata endpoint is down (503) or the
+  // client_id is malformed/unfetchable — parseAuthRequest throws. Without
+  // this guard the throw surfaces as an opaque HTTP 500; catch it and return
+  // a diagnosable error instead. A fetch/network failure is an upstream
+  // problem (502); anything else is a bad request (400).
+  let oauthReqInfo: OAuthReqInfo | undefined;
+  try {
+    oauthReqInfo = (await c.env.OAUTH_PROVIDER.parseAuthRequest(c.req.raw)) as OAuthReqInfo;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const clientId = c.req.query("client_id") ?? "(none)";
+    console.log(
+      `authorize_parse_failed client_id=${clientId} error=${msg}`
+    );
+    const looksLikeFetch = /fetch|network|timeout|502|503|504|upstream|unhealthy/i.test(
+      msg
+    );
+    return c.text(
+      looksLikeFetch
+        ? `Could not fetch the OAuth client's metadata document (client_id=${clientId}). ` +
+            `This is usually a temporary outage of the client's metadata endpoint, not this server. ` +
+            `Details: ${msg}`
+        : `Invalid OAuth request: ${msg}`,
+      looksLikeFetch ? 502 : 400
+    );
+  }
+  if (!oauthReqInfo) {
+    return c.text("Invalid OAuth request", 400);
+  }
+
+  return startAcumaticaLogin(c, oauthReqInfo, 0);
 });
 
 // ──────────────────────────────────────────────────────────────
@@ -216,7 +261,10 @@ app.get("/callback", async (c) => {
     // `state` query parameter cannot succeed even if the attacker later
     // manages to plant the matching cookie. State records are
     // single-use by design; mismatch is abandonment.
-    await c.env.TOKEN_STORE.delete(`acumatica_state:${state}`).catch(() => {});
+    await Promise.all([
+      c.env.TOKEN_STORE.delete(`acumatica_state:${state}`).catch(() => {}),
+      c.env.TOKEN_STORE.delete(`acumatica_state_used:${state}`).catch(() => {}),
+    ]);
     return c.text(
       "OAuth state mismatch. Please close this tab and try connecting again.",
       400
@@ -226,16 +274,36 @@ app.get("/callback", async (c) => {
   // Retrieve the original MCP OAuth request
   const stored = await c.env.TOKEN_STORE.get(`acumatica_state:${state}`);
   if (!stored) {
-    return c.text("Invalid or expired state. Please try connecting again.", 400);
+    // The cookie matches, so this is the browser that started the sign-in. If
+    // an earlier request used this state up, start over instead of failing.
+    const used = await c.env.TOKEN_STORE.get(`acumatica_state_used:${state}`);
+    const restarted = used
+      ? await restartLogin(c, JSON.parse(used), "callback_repeated")
+      : undefined;
+    return (
+      restarted ??
+      c.text("Invalid or expired state. Please try connecting again.", 400)
+    );
   }
-  const oauthReqInfo: OAuthReqInfo = JSON.parse(stored);
-  await c.env.TOKEN_STORE.delete(`acumatica_state:${state}`);
+  const storedState: StoredState = JSON.parse(stored);
+  const { loginRestarts: _restarts, ...requestInfo } = storedState;
+  const oauthReqInfo = requestInfo as OAuthReqInfo;
+  // The state stays single-use: this record is deleted, and the copy under the
+  // other key can only start a new sign-in. The copy goes first, so a repeated
+  // request always finds one of the two. Without the copy (KV failure) this
+  // sign-in still works; only a repeated request would fail.
+  await c.env.TOKEN_STORE.put(`acumatica_state_used:${state}`, stored, {
+    expirationTtl: OAUTH_STATE_TTL_SECONDS,
+  }).catch(() => {});
+  // Two requests at the same moment can exceed KV's one write per second and
+  // key. If the record stays, Acumatica still accepts the code only once.
+  await c.env.TOKEN_STORE.delete(`acumatica_state:${state}`).catch((err) => {
+    console.warn("Could not delete a used OAuth state:", err instanceof Error ? err.message : err);
+  });
 
-  // Clear the state cookie — it has served its purpose.
-  c.header(
-    "Set-Cookie",
-    `${OAUTH_STATE_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`
-  );
+  // The state cookie is not cleared here. This reply may arrive after that of a
+  // repeated request, and would then delete the cookie of the new login. The
+  // cookie is useless once its state is used, and it expires by itself.
 
   // Exchange Acumatica code for tokens
   const origin = new URL(c.req.url).origin;
@@ -284,6 +352,14 @@ app.get("/callback", async (c) => {
       status: tokenResponse.status,
       errorCode,
     });
+    // The code was already used (a repeated /callback that still saw the state)
+    // or has expired. A new sign-in gets a new code.
+    // Acumatica does not always name the error in a 400 (see
+    // refreshAcumaticaToken()), so a 400 without a code counts as well.
+    if (errorCode === "invalid_grant" || (tokenResponse.status === 400 && !errorCode)) {
+      const restarted = await restartLogin(c, storedState, "code_rejected");
+      if (restarted) return restarted;
+    }
     const info = interpretTokenError(tokenResponse.status, errorCode);
     return c.html(renderTokenExchangeErrorPage(info), 502);
   }

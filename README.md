@@ -46,7 +46,7 @@ Claude (claude.ai / Desktop / API)
 
 ## Prerequisites
 
-- [Node.js](https://nodejs.org) >= 18
+- [Node.js](https://nodejs.org) >= 22.19
 - A [Cloudflare](https://cloudflare.com) account (Workers paid plan for Durable Objects)
 - An Acumatica 2025 R2 instance with:
   - A **Connected Application** configured in SM303010 with the **Authorization Code** OAuth 2.0 flow (scopes are sent by the server in the request, not configured on the app)
