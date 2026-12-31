@@ -161,7 +161,40 @@ app's access under their own profile (SM203010) and then ran an inquiry in the s
 - Seen on the way, not fixed: the browser opened `/callback` twice, dropped the first request, and the
   second got "Invalid or expired state" (400). Connecting again worked.
 
-**Still to test on the test worker:** the looser concurrency cap.
+**The concurrency cap (2026-12-30, on the test worker, 0.62.1 code, 26R2).** Eight small lookups sent
+at the same moment, with the default cap of 3 and a wait of 2 seconds:
+
+| Path | At once in Acumatica | Succeeded | Refused | First start to last end |
+|---|---|---|---|---|
+| 2025-11-25 (one burst) | 3 | 6 | 2 | 2.4 s |
+| 2026-07-28 (two bursts, Claude) | 8 | 8 | 0 | 2.9 s and 2.5 s |
+
+- On 2026-07-28 the cap does not hold. Each isolate counts for itself, and the calls were spread out.
+- From the code, not measured: the per-minute cap in KV is weaker too. Calls that start together read
+  the same count, so a burst can count as one call.
+- Acumatica finished the calls of one login about 0.3 s apart on both paths, as if it ran them one by
+  one. So the cap hardly protects Acumatica's processors from one user. What it protects is the queue:
+  Acumatica declines API requests when more than 20 wait, for all integrations together (License
+  Restrictions for API Sessions and Requests, Integration Development Guide).
+- **Fixed since:** both caps are now counted in the per-user `TokenManager` object, which is asked for
+  a token on every call anyway, so no new class was needed and a rollback stays possible. The wait is
+  15 seconds. Checked locally in the Workers runtime: 8 calls at once on 2026-07-28, and 12 spread
+  over 2026-07-28 and two older sessions, ran 3 at a time with none refused. It also held when the
+  object was reset in the middle of a burst.
+- An approved write now takes its slot before the last check of the record, so it cannot queue between
+  the check and the write.
+
+**The same with the new counting (2026-12-31, on the test worker, 26R2, protocol 2026-07-28, Claude
+Code).** Eight calls sent at the same moment:
+
+| Calls | At once in Acumatica | Succeeded | Refused | Slowest call |
+|---|---|---|---|---|
+| Small lookups, as above | 3 | 8 | 0 | 2.4 s |
+| One very large warehouse record (184 KB) | 3 | 4 | 4, after 15 s | 20.9 s |
+
+- The cap holds and a normal burst is worked off. A burst of slow calls is still partly refused:
+  Acumatica finished the large ones one by one, the first after 13 s and the others about 4 s apart.
+- Not measured live: one user with several chats at once, and the per-minute cap.
 
 **Done when:** each client in section 5 passes on the test worker, including a login, a token
 refresh, overlapping calls and a forced re-auth, followed by a quiet week in production.
@@ -277,6 +310,7 @@ release gets one number, set when that release is prepared:
 | 0.61.0 | Stage 3: protocol 2026-07-28 available, off by default |
 | 0.62.0 | Stage 4: a person approves every write. **Breaking** for users of write tools |
 | 0.62.1 | Fix: a login that Acumatica ends leads to a new sign-in at once |
+| 0.62.2 | Fix: the per-user rate limits hold across chats and isolates; calls wait up to 15 seconds |
 | 1.0.0 | 2026-07-28 on by default, proven in production, and `McpAgent` removed (stage 6) |
 
 Fixes between these take a patch number, and an unplanned feature release moves the later numbers

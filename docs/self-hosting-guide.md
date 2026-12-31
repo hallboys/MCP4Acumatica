@@ -28,7 +28,7 @@ These files use `AppEnv` and `IKeyValueStore` -- no Cloudflare dependencies:
 | `src/auth/acumatica-oauth.ts` | Per-user token storage and refresh |
 | `src/lib/config.ts` | Runtime config with env var fallback |
 | `src/lib/metadata-cache.ts` | Schema and GI metadata caching |
-| `src/lib/rate-limiter.ts` | Per-user rate limiting (concurrency slots in memory, per-minute bucket in `IKeyValueStore`) |
+| `src/lib/rate-limiter.ts` | Per-user rate limiting (`CallLimiter`, `ICallLimiter`) |
 | `src/lib/redact.ts` | Sensitive field redaction |
 | `src/lib/logger.ts` | Structured JSON audit logging |
 | `src/lib/kv-store.ts` | `IKeyValueStore` interface |
@@ -237,16 +237,21 @@ const appEnv: AppEnv = {
   ACUMATICA_SANDBOX_HOSTS: process.env.ACUMATICA_SANDBOX_HOSTS,
   ACUMATICA_PRODUCTION_TENANT: process.env.ACUMATICA_PRODUCTION_TENANT,
   // Per-user rate limits, resolved once at startup: store override → env var →
-  // built-in default (3 concurrent / 40 per minute / 2000 ms queue wait). Omit
+  // built-in default (3 concurrent / 40 per minute / 15000 ms queue wait). Omit
   // the field entirely and `withRateLimit()` applies those same built-ins — but
   // then the limits are not configurable at runtime, so resolve them here.
   rateLimits: await resolveRateLimits(store, process.env),
   store,
   tokenProvider,  // see step 2b
+  // Optional: where calls are counted for the rate limits. Left out, each
+  // process counts for itself, which is right for a single process only.
+  // callLimiter,
 };
 ```
 
 `resolveRateLimits()` (`src/lib/config.ts`) reads `config:rate_limit_max_concurrent`, `config:rate_limit_max_per_minute`, and `config:rate_limit_queue_wait_ms` from your `IKeyValueStore`, falling back to the `ACUMATICA_MAX_CONCURRENT` / `ACUMATICA_MAX_PER_MINUTE` / `ACUMATICA_RATE_LIMIT_QUEUE_WAIT_MS` env vars. A zero or non-numeric value falls back to the built-in default rather than being taken literally, so one bad config entry can't lock every user out. Because the values are read once, a change applies to newly-constructed sessions — call it again per session (as the Cloudflare DO does in `init()`) if you want mid-flight reconfiguration.
+
+**Several processes for one user?** Then pass a `callLimiter: ICallLimiter` (`src/lib/rate-limiter.ts`) that counts in one shared place, or each process allows the full limits. `CallLimiter` in the same file holds the rules for one user; on Cloudflare it runs inside the per-user Durable Object.
 
 ### 2b. Implement `ITokenProvider` (token-refresh serialization)
 

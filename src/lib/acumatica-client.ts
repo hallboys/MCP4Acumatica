@@ -3,7 +3,7 @@
 
 import type { AppEnv } from "../types/acumatica";
 import { getAcumaticaTokenForUser } from "../auth/acumatica-oauth";
-import { withRateLimit } from "./rate-limiter";
+import { SLOT_HELD, withRateLimit } from "./rate-limiter";
 import { logHttpCall, logError } from "./logger";
 import { parseAcumaticaJson } from "./response-parse";
 import { AcumaticaTargetError, acumaticaFetch, checkAcumaticaTarget } from "./acumatica-target";
@@ -111,7 +111,18 @@ export class AcumaticaClient {
     // call, takes no rate-limit slot and refreshes no token. doFetch/doWrite
     // check again, together with each request URL's host.
     checkAcumaticaTarget(this.env);
-    return withRateLimit(this.env.store, this.acumaticaUsername, fn, this.env.rateLimits);
+    return withRateLimit(this.env.callLimiter, this.acumaticaUsername, fn, this.env.rateLimits);
+  }
+
+  /**
+   * Run requests that belong together in one slot, so that none of them queues
+   * between the others. Use only the client passed to `fn`: another one would
+   * wait for a second slot. Counts as one call per minute.
+   */
+  async inOneSlot<T>(fn: (client: AcumaticaClient) => Promise<T>): Promise<T> {
+    return this.limited(() =>
+      fn(new AcumaticaClient({ ...this.env, callLimiter: SLOT_HELD }, this.acumaticaUsername))
+    );
   }
 
   /**

@@ -10,12 +10,18 @@ import {
 } from "./auth/acumatica-oauth";
 import { decryptString, encryptString } from "./lib/crypto";
 import { pickAcumaticaTargetEnv } from "./lib/acumatica-target";
+import { CallLimiter, type CallPermit, type CallState, type RateLimitConfig } from "./lib/rate-limiter";
 
 const STORAGE_KEY = "token";
 /** When a token was last refreshed because Acumatica rejected it. */
 const EARLY_REFRESH_KEY = "early_refresh_at";
 /** Shortest time between two such refreshes (each opens an Acumatica session). */
 const EARLY_REFRESH_INTERVAL_MS = 30 * 60_000;
+/**
+ * Slots in use and calls this minute. Saved because this object can be dropped
+ * from memory after some 10 s without a request, while a slow call still runs.
+ */
+const CALLS_KEY = "calls";
 
 /**
  * Per-user Acumatica token owner. One instance per user (the namespace is
@@ -33,12 +39,16 @@ const EARLY_REFRESH_INTERVAL_MS = 30 * 60_000;
  * Storage model: the DO's own (strongly-consistent) storage is authoritative.
  * KV (`user_token:{username}`) is kept as a write-through backup and as the
  * adoption source for users who authenticated before this DO existed.
+ *
+ * It also counts the user's Acumatica calls (`acquireCall`), for the same
+ * reason: only here do all sessions and stateless requests of a user meet.
  */
 export class TokenManager extends DurableObject<Env> {
   // Coalesces concurrent getAccessToken() calls into one refresh. Because
   // there is exactly one DO instance per user globally, this is a global lock,
   // not the per-isolate best-effort the old inflightLookups map provided.
   private inflight: Promise<TokenResult> | null = null;
+  private calls: CallLimiter | null = null;
 
   /**
    * Resolve a valid access token, refreshing (once, serialized) if needed.
@@ -72,6 +82,31 @@ export class TokenManager extends DurableObject<Env> {
     await this.ctx.storage.delete(EARLY_REFRESH_KEY);
     // Drop any in-flight refresh racing against this fresh token.
     this.inflight = null;
+  }
+
+  /** Take one of the user's call slots; see `CallLimiter`. */
+  async acquireCall(limits: RateLimitConfig): Promise<CallPermit> {
+    const calls = await this.loadCalls();
+    const permit = await calls.acquire(limits);
+    if (permit.status === "ok") await this.saveCalls(calls);
+    return permit;
+  }
+
+  async releaseCall(id: string): Promise<void> {
+    const calls = await this.loadCalls();
+    calls.release(id);
+    await this.saveCalls(calls);
+  }
+
+  private async loadCalls(): Promise<CallLimiter> {
+    if (this.calls) return this.calls;
+    const saved = await this.ctx.storage.get<CallState>(CALLS_KEY).catch(() => undefined);
+    return (this.calls ??= new CallLimiter(saved));
+  }
+
+  /** The reply does not wait for the disk, and a failed save costs nobody their slot. */
+  private async saveCalls(calls: CallLimiter): Promise<void> {
+    await this.ctx.storage.put(CALLS_KEY, calls.state, { allowUnconfirmed: true }).catch(() => {});
   }
 
   private async resolve(username: string, rejectedToken?: string): Promise<TokenResult> {

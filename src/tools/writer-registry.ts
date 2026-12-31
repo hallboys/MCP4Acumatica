@@ -195,12 +195,12 @@ export async function runWriter(spec: WriterToolSpec, payload: string, context: 
     };
   }
 
-  const client = new AcumaticaClient(env, username);
+  const acumatica = new AcumaticaClient(env, username);
   const query: Record<string, string> = spec.expand ? { $expand: spec.expand } : {};
   type AcumaticaRecord = Record<string, unknown> | null;
 
   /** The record this write would change, or null when it would create one. */
-  const readCurrent = async (): Promise<AcumaticaRecord> => {
+  const readCurrent = async (client: AcumaticaClient): Promise<AcumaticaRecord> => {
     if (key === undefined) return null;
     let current: AcumaticaRecord;
     try {
@@ -235,7 +235,7 @@ export async function runWriter(spec: WriterToolSpec, payload: string, context: 
 
   if (answer.kind === "none") {
     // If the record cannot be read, the error is returned and nobody is asked.
-    const current = await readCurrent();
+    const current = await readCurrent(acumatica);
     const state = { id: crypto.randomUUID(), tool: spec.name, hash, record: await fingerprint(current) };
     log("asked", { approvalId: state.id });
     return new ApprovalRequest(describe(current, current && redact(current)), state);
@@ -285,74 +285,87 @@ export async function runWriter(spec: WriterToolSpec, payload: string, context: 
     };
   }
 
-  // Someone may have changed or created the record since the person was asked.
-  let current: AcumaticaRecord;
+  let started = false;
+  const checkAndWrite = async (client: AcumaticaClient): Promise<unknown> => {
+    started = true;
+    // Someone may have changed or created the record since the person was asked.
+    let current: AcumaticaRecord;
+    try {
+      current = await readCurrent(client);
+    } catch (error) {
+      log("rejected", { approvalId: id, reason: "record_not_read" });
+      throw error;
+    }
+    if ((await fingerprint(current)) !== answer.state.record) {
+      // A repeat of a successful write also ends here, so check for that first.
+      if ((await settle("rejected", { approvalId: id, reason: "record_changed" })) === "used before") return alreadyUsed();
+      return { error: `The record in Acumatica changed after the user was asked. ${ASK_AGAIN}` };
+    }
+    const recorded = await settle("approved", { approvalId: id });
+    if (recorded === "used before") return alreadyUsed();
+    if (recorded !== "stored") {
+      throw new Error("The approval could not be recorded, so nothing was written. Try again later.");
+    }
+
+    let response: Record<string, unknown>;
+    try {
+      // The http-call log gets the redacted payload; the real one goes only in the body.
+      response = await client.put<Record<string, unknown>>(
+        spec.entity,
+        spec.name,
+        wrapFields(fields) as Record<string, unknown>,
+        redactedFields,
+        query,
+        hideValues([
+          { raw: fields, redacted: redactedFields },
+          { raw: current, redacted: current && redact(current) },
+        ])
+      );
+    } catch (error) {
+      // Only an answer from Acumatica, or a broken connection, has a status.
+      const status = error instanceof AcumaticaApiError ? error.statusCode : undefined;
+      const reason = status === undefined ? "not_sent" : status >= 400 && status < 500 ? "refused" : "unknown";
+      log("failed", { approvalId: id, reason });
+      if (reason !== "unknown") throw error;
+      throw new Error(
+        `${(error as Error).message} The record may have been saved. ` +
+          "Do not call this tool again on your own: check the record in Acumatica first, or ask the user."
+      );
+    }
+
+    const result = unwrapFields(response) as Record<string, unknown>;
+    const recordKey = (result?.[keyField] as string) ?? undefined;
+    const unconfirmed = unconfirmedFields(fields, result).filter(
+      (field) => !(field === keyField && sameKey(recordKey, key))
+    );
+    log("written", {
+      approvalId: id,
+      recordKey: redact({ [keyField]: recordKey })[keyField] as string | undefined,
+      ...(unconfirmed.length > 0 ? { reason: `not_confirmed: ${unconfirmed.join(", ")}` } : {}),
+    });
+    return {
+      action: "upsert",
+      entity: spec.entity,
+      recordKey,
+      ...(unconfirmed.length > 0
+        ? {
+            warning:
+              `Acumatica accepted the write, but its reply does not show the approved value for: ${unconfirmed.join(", ")}. ` +
+              "Tell the user to check these fields in Acumatica.",
+          }
+        : {}),
+      result,
+    };
+  };
+
   try {
-    current = await readCurrent();
+    // One slot for both: a write that queued after the check could overwrite a
+    // change made meanwhile, and one that was refused would waste the approval.
+    return await acumatica.inOneSlot(checkAndWrite);
   } catch (error) {
-    log("rejected", { approvalId: id, reason: "record_not_read" });
+    if (!started) log("rejected", { approvalId: id, reason: "record_not_read" });
     throw error;
   }
-  if ((await fingerprint(current)) !== answer.state.record) {
-    // A repeat of a successful write also ends here, so check for that first.
-    if ((await settle("rejected", { approvalId: id, reason: "record_changed" })) === "used before") return alreadyUsed();
-    return { error: `The record in Acumatica changed after the user was asked. ${ASK_AGAIN}` };
-  }
-  const recorded = await settle("approved", { approvalId: id });
-  if (recorded === "used before") return alreadyUsed();
-  if (recorded !== "stored") {
-    throw new Error("The approval could not be recorded, so nothing was written. Try again later.");
-  }
-
-  let response: Record<string, unknown>;
-  try {
-    // The http-call log gets the redacted payload; the real one goes only in the body.
-    response = await client.put<Record<string, unknown>>(
-      spec.entity,
-      spec.name,
-      wrapFields(fields) as Record<string, unknown>,
-      redactedFields,
-      query,
-      hideValues([
-        { raw: fields, redacted: redactedFields },
-        { raw: current, redacted: current && redact(current) },
-      ])
-    );
-  } catch (error) {
-    // Only an answer from Acumatica, or a broken connection, has a status.
-    const status = error instanceof AcumaticaApiError ? error.statusCode : undefined;
-    const reason = status === undefined ? "not_sent" : status >= 400 && status < 500 ? "refused" : "unknown";
-    log("failed", { approvalId: id, reason });
-    if (reason !== "unknown") throw error;
-    throw new Error(
-      `${(error as Error).message} The record may have been saved. ` +
-        "Do not call this tool again on your own: check the record in Acumatica first, or ask the user."
-    );
-  }
-
-  const result = unwrapFields(response) as Record<string, unknown>;
-  const recordKey = (result?.[keyField] as string) ?? undefined;
-  const unconfirmed = unconfirmedFields(fields, result).filter(
-    (field) => !(field === keyField && sameKey(recordKey, key))
-  );
-  log("written", {
-    approvalId: id,
-    recordKey: redact({ [keyField]: recordKey })[keyField] as string | undefined,
-    ...(unconfirmed.length > 0 ? { reason: `not_confirmed: ${unconfirmed.join(", ")}` } : {}),
-  });
-  return {
-    action: "upsert",
-    entity: spec.entity,
-    recordKey,
-    ...(unconfirmed.length > 0
-      ? {
-          warning:
-            `Acumatica accepted the write, but its reply does not show the approved value for: ${unconfirmed.join(", ")}. ` +
-            "Tell the user to check these fields in Acumatica.",
-        }
-      : {}),
-    result,
-  };
 }
 
 /** Safe as one URL path segment: "." would address the whole list. */

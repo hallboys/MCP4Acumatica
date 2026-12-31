@@ -8,6 +8,7 @@ import "./helpers/resolve-ts.ts";
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { callCounter } from "./helpers/call-counter.ts";
 
 const { handleMcp2026, isMcp2026Enabled, isMcp2026Request, withMcp2026 } = await import("../src/mcp-2026.ts");
 const logged: string[] = [];
@@ -55,6 +56,7 @@ function setup(options: { token?: "ok" | "reauth"; audit?: "ok" | "fails"; r2?: 
   const revoked: string[] = [];
   let kvReads = 0;
   const down = { kv: false, index: false };
+  const calls = callCounter();
   const env = {
     MCP_2026_ENABLED: "true",
     ACUMATICA_URL: "https://erp.example",
@@ -74,6 +76,7 @@ function setup(options: { token?: "ok" | "reauth"; audit?: "ok" | "fails"; r2?: 
     TOKEN_MANAGER: {
       idFromName: (name: string) => name,
       get: (user: string) => ({
+        ...calls(user),
         getAccessToken: async () =>
           options.token === "reauth" ? { status: "reauth" } : { status: "ok", accessToken: `token-of-${user}` },
       }),

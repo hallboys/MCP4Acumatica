@@ -1,23 +1,24 @@
 // Copyright 2026 Hall Boys, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Covers the configurable rate limits and the limit-reached behavior:
-// config resolution precedence (KV → env → built-in), the bounded wait for a
-// concurrency slot, per-minute bucket enforcement, the "a rejected request
-// doesn't spend a minute token" ordering guarantee, and the structured
-// envelope handed to the model.
+// The configurable rate limits: where the settings come from, the queue for a
+// concurrency slot, the per-minute count, and the envelope handed to the model.
+// That both caps hold across isolates is in shared-rate-limit.test.ts.
 //
 // Run with:  node --test --experimental-strip-types test/rate-limiter.test.ts
 
-import { test } from "node:test";
+import { test, mock } from "node:test";
 import assert from "node:assert";
 import {
+  CallLimiter,
+  createLocalCallLimiter,
   withRateLimit,
   rateLimitEnvelope,
   RateLimitError,
   DEFAULT_MAX_CONCURRENT,
   DEFAULT_MAX_PER_MINUTE,
   DEFAULT_QUEUE_WAIT_MS,
+  type CallPermit,
   type RateLimitConfig,
 } from "../src/lib/rate-limiter.ts";
 import { resolveRateLimits } from "../src/lib/config.ts";
@@ -52,10 +53,6 @@ const limits = (over: Partial<RateLimitConfig> = {}): RateLimitConfig => ({
   queueWaitMs: 0,
   ...over,
 });
-
-/** Unique per test so the module-level per-user slot map never leaks across tests. */
-let seq = 0;
-const user = () => `user-${++seq}`;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -113,162 +110,215 @@ test("resolveRateLimits: a zero/garbage cap falls back rather than locking every
 
 // ── Concurrency ──────────────────────────────────────────────────
 
-test("concurrency: allows up to maxConcurrent in flight", async () => {
-  const { store } = makeStore();
-  const u = user();
-  let peak = 0;
-  let active = 0;
+/** Calls of `ms` each through one limiter, recording how many overlapped. */
+function caller(cfg: RateLimitConfig, ms = 20) {
+  const limiter = createLocalCallLimiter();
+  const seen = { active: 0, peak: 0, ran: 0 };
+  const call = (user = "u", limit = cfg) =>
+    withRateLimit(limiter, user, async () => {
+      seen.ran++;
+      seen.peak = Math.max(seen.peak, ++seen.active);
+      await sleep(ms);
+      seen.active--;
+      return "ok";
+    }, limit);
+  return { limiter, seen, call };
+}
 
-  await Promise.all(
-    Array.from({ length: 3 }, () =>
-      withRateLimit(
-        store,
-        u,
-        async () => {
-          peak = Math.max(peak, ++active);
-          await sleep(20);
-          active--;
-        },
-        limits({ maxConcurrent: 3 })
-      )
-    )
-  );
-
-  assert.equal(peak, 3);
-});
-
-test("concurrency: rejects the overflow request when queueWaitMs is 0", async () => {
-  const { store } = makeStore();
-  const u = user();
-  const cfg = limits({ maxConcurrent: 2, queueWaitMs: 0 });
-
-  const results = await Promise.allSettled(
-    Array.from({ length: 3 }, () => withRateLimit(store, u, () => sleep(30), cfg))
-  );
-
-  const rejected = results.filter((r) => r.status === "rejected");
-  assert.equal(rejected.length, 1);
-  const err = (rejected[0] as PromiseRejectedResult).reason;
+const refusedAs = (limit: string) => (err: unknown) => {
   assert.ok(err instanceof RateLimitError);
-  assert.equal(err.limit, "concurrent");
-  assert.equal(err.limitValue, 2);
+  assert.equal(err.limit, limit);
+  return true;
+};
+
+test("concurrency: a burst queues, never exceeds the cap, and all of it runs", async () => {
+  const { seen, call } = caller(limits({ queueWaitMs: 5_000 }));
+  await Promise.all(Array.from({ length: 12 }, () => call()));
+  assert.deepEqual([seen.peak, seen.ran], [3, 12]);
 });
 
-test("concurrency: a bounded wait admits an overflow request once a slot frees", async () => {
-  const { store } = makeStore();
-  const u = user();
-  // Two slots, three callers, each call ~30ms — the third should get in on the
-  // wait rather than being rejected outright. This is the case that used to
-  // fail for a model firing several tool calls at once.
-  const cfg = limits({ maxConcurrent: 2, queueWaitMs: 2_000 });
-
-  const results = await Promise.allSettled(
-    Array.from({ length: 3 }, () => withRateLimit(store, u, () => sleep(30), cfg))
-  );
-
-  assert.equal(results.filter((r) => r.status === "fulfilled").length, 3);
+test("concurrency: with no wait, the overflow is refused and never runs", async () => {
+  const { seen, call } = caller(limits({ maxConcurrent: 2 }));
+  const results = await Promise.allSettled([call(), call(), call()]);
+  assert.deepEqual(results.map((r) => r.status), ["fulfilled", "fulfilled", "rejected"]);
+  refusedAs("concurrent")((results[2] as PromiseRejectedResult).reason);
+  assert.equal(seen.ran, 2);
 });
 
-test("concurrency: the wait is bounded — still rejects if no slot frees in time", async () => {
-  const { store } = makeStore();
-  const u = user();
+test("concurrency: the wait is bounded, and the refused caller leaves the queue", async () => {
   const cfg = limits({ maxConcurrent: 1, queueWaitMs: 60 });
+  const { seen, call } = caller(cfg, 200);
+  const held = call();
+  await assert.rejects(call(), (err: unknown) => {
+    refusedAs("concurrent")(err);
+    const waited = (err as RateLimitError).waitedMs!;
+    assert.ok(waited >= 55 && waited < 190, `waited ${waited}`);
+    return true;
+  });
+  await held;
+  // The freed slot must not have gone to the caller that gave up.
+  assert.equal(await call(), "ok");
+  assert.equal(seen.ran, 2);
+});
 
-  const held = withRateLimit(store, u, () => sleep(400), cfg);
-  await sleep(10);
-
-  await assert.rejects(
-    () => withRateLimit(store, u, async () => "second", cfg),
-    (err: unknown) => {
-      assert.ok(err instanceof RateLimitError);
-      assert.equal(err.limit, "concurrent");
-      assert.equal(err.waitedMs, 60);
-      return true;
-    }
+test("concurrency: waiting callers are served in order of arrival", async () => {
+  const limiter = new CallLimiter();
+  const cfg = limits({ maxConcurrent: 1, queueWaitMs: 5_000 });
+  const first = await limiter.acquire(cfg);
+  assert.equal(first.status, "ok");
+  const order: number[] = [];
+  const queued = [1, 2, 3].map((n) =>
+    limiter.acquire(cfg).then((permit) => {
+      order.push(n);
+      limiter.release((permit as { id: string }).id);
+    })
   );
+  limiter.release((first as { id: string }).id);
+  await Promise.all(queued);
+  assert.deepEqual(order, [1, 2, 3]);
+});
 
+test("concurrency: a failed call frees its slot", async () => {
+  const { limiter, call } = caller(limits({ maxConcurrent: 1 }));
+  const failing = withRateLimit(limiter, "u", async () => { throw new Error("acumatica 500"); }, limits());
+  await assert.rejects(failing, /acumatica 500/);
+  assert.equal(await call(), "ok");
+});
+
+test("concurrency: users do not block each other", async () => {
+  const { call } = caller(limits({ maxConcurrent: 1 }));
+  assert.deepEqual(await Promise.all([call("a"), call("b")]), ["ok", "ok"]);
+});
+
+test("concurrency: a slot that is never released comes back after a minute", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  try {
+    const limiter = new CallLimiter();
+    const cfg = limits({ maxConcurrent: 1 });
+    await limiter.acquire(cfg);
+    mock.timers.tick(59_000);
+    assert.equal((await limiter.acquire(cfg)).status, "concurrent");
+    mock.timers.tick(2_000);
+    assert.equal((await limiter.acquire(cfg)).status, "ok");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+// ── Per minute ───────────────────────────────────────────────────
+
+test("per-minute: a burst counts call by call, and the count starts again each minute", async () => {
+  // 20 seconds before the next calendar minute.
+  mock.timers.enable({ apis: ["Date"], now: 30_000_000 * 60_000 + 40_000 });
+  try {
+    const { seen, call } = caller(limits({ maxConcurrent: 50, maxPerMinute: 5 }), 1);
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => call()));
+    assert.equal(seen.ran, 5);
+    const { reason } = results[7] as PromiseRejectedResult;
+    refusedAs("per_minute")(reason);
+    assert.deepEqual([reason.limitValue, reason.retryAfterSeconds], [5, 20]);
+    mock.timers.tick(20_000);
+    assert.equal(await call(), "ok");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("per-minute: a caller is told at once instead of queuing for a slot it cannot use", async () => {
+  const { call } = caller(limits({ maxConcurrent: 1, maxPerMinute: 1, queueWaitMs: 5_000 }), 100);
+  const held = call();
+  const started = Date.now();
+  await assert.rejects(call(), refusedAs("per_minute"));
+  assert.ok(Date.now() - started < 80);
   await held;
 });
 
-test("concurrency: slots are released when the wrapped call throws", async () => {
-  const { store } = makeStore();
-  const u = user();
+test("per-minute: the last token goes to one waiting caller, the others are told", async () => {
+  const { seen, call } = caller(limits({ maxConcurrent: 1, maxPerMinute: 2, queueWaitMs: 5_000 }));
+  const results = await Promise.allSettled([call(), call(), call(), call()]);
+  assert.equal(seen.ran, 2);
+  for (const r of results.slice(2)) refusedAs("per_minute")((r as PromiseRejectedResult).reason);
+});
+
+test("per-minute: a refusal for concurrency is not counted", async () => {
+  const limiter = new CallLimiter();
   const cfg = limits({ maxConcurrent: 1 });
-
-  await assert.rejects(() =>
-    withRateLimit(store, u, async () => {
-      throw new Error("acumatica 500");
-    }, cfg)
-  );
-
-  // The slot must be free again, otherwise one failure permanently costs capacity.
-  assert.equal(await withRateLimit(store, u, async () => "ok", cfg), "ok");
+  await limiter.acquire(cfg);
+  assert.equal((await limiter.acquire(cfg)).status, "concurrent");
+  assert.equal(limiter.state.calls, 1);
 });
 
-test("concurrency: limits are scoped per user", async () => {
-  const { store } = makeStore();
-  const a = user();
-  const b = user();
-  const cfg = limits({ maxConcurrent: 1, queueWaitMs: 0 });
-
-  const held = withRateLimit(store, a, () => sleep(60), cfg);
-  await sleep(10);
-  // A different user must not be blocked by user A saturating their own slots.
-  assert.equal(await withRateLimit(store, b, async () => "ok", cfg), "ok");
-  await held;
+test("a limiter that fails does not stop the call", async () => {
+  const warn = mock.method(console, "warn", () => {});
+  const down = async () => { throw new Error("object unavailable"); };
+  try {
+    assert.equal(await withRateLimit({ acquire: down, release: down }, "u", async () => "ok", limits()), "ok");
+    // Also when only the release fails: the call has already happened.
+    const releaseDown = { acquire: async () => ({ status: "ok" as const, id: "1" }), release: down };
+    assert.equal(await withRateLimit(releaseDown, "u", async () => "saved", limits()), "saved");
+    assert.equal(warn.mock.callCount(), 2);
+    assert.match(String(warn.mock.calls[0]!.arguments[0]), /rate_limiter_failed/);
+  } finally {
+    warn.mock.restore();
+  }
 });
 
-// ── Per-minute bucket ────────────────────────────────────────────
+test("a limiter that never answers holds up a call only briefly", async () => {
+  const warn = mock.method(console, "warn", () => {});
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const never = () => new Promise<never>(() => {});
+  try {
+    let grant!: (permit: CallPermit) => void;
+    const released: string[] = [];
+    const late = {
+      acquire: () => new Promise<CallPermit>((resolve) => { grant = resolve; }),
+      release: async (_: string, id: string) => { released.push(id); },
+    };
+    const first = withRateLimit(late, "u", async () => "ok", limits({ queueWaitMs: 1_000 }));
+    mock.timers.tick(3_600);
+    assert.equal(await first, "ok");
+    grant({ status: "ok", id: "late" });
+    await settle();
+    assert.deepEqual(released, ["late"], "a slot granted too late is given back");
 
-test("per-minute: increments the bucket key for the current minute", async () => {
-  const { store, puts } = makeStore();
-  const u = user();
-  await withRateLimit(store, u, async () => "ok", limits());
-
-  assert.equal(puts.length, 1);
-  const minute = Math.floor(Date.now() / 60_000);
-  assert.equal(puts[0][0], `ratelimit:${u}:${minute}`);
-  assert.equal(puts[0][1], "1");
+    // The write is done; only giving back the slot hangs.
+    const stuck = { acquire: async () => ({ status: "ok" as const, id: "1" }), release: never };
+    const second = withRateLimit(stuck, "u", async () => "saved", limits());
+    await settle();
+    mock.timers.tick(2_600);
+    assert.equal(await second, "saved");
+  } finally {
+    mock.timers.reset();
+    warn.mock.restore();
+  }
 });
 
-test("per-minute: rejects once the bucket is full, with a retry-after inside the minute", async () => {
-  const u = user();
-  const minute = Math.floor(Date.now() / 60_000);
-  const { store } = makeStore({ [`ratelimit:${u}:${minute}`]: "40" });
-
-  await assert.rejects(
-    () => withRateLimit(store, u, async () => "ok", limits({ maxPerMinute: 40 })),
-    (err: unknown) => {
-      assert.ok(err instanceof RateLimitError);
-      assert.equal(err.limit, "per_minute");
-      assert.equal(err.limitValue, 40);
-      // Bucket keys roll over on the minute boundary, so the wait is never >60s.
-      assert.ok(err.retryAfterSeconds >= 1 && err.retryAfterSeconds <= 60);
-      return true;
-    }
-  );
+test("concurrency: a caller with a lower cap does not block the ones behind it", async () => {
+  const limiter = new CallLimiter();
+  const ok = async (permit: Promise<CallPermit>) => (await permit).status;
+  const three = limits({ queueWaitMs: 5_000 });
+  const held = await Promise.all([1, 2, 3].map(() => limiter.acquire(three)));
+  const low = limiter.acquire(limits({ maxConcurrent: 1, queueWaitMs: 40 }));
+  const normal = limiter.acquire(three);
+  limiter.release((held[0] as { id: string }).id);
+  assert.equal(await Promise.race([ok(normal), ok(low)]), "ok", "served at once, not after the other gave up");
+  assert.equal(await ok(low), "concurrent");
 });
 
-test("per-minute: a KV read failure fails open rather than blocking the user", async () => {
-  const { store } = makeStore();
-  store.get = async () => {
-    throw new Error("KV down");
-  };
-  assert.equal(await withRateLimit(store, user(), async () => "ok", limits()), "ok");
-});
-
-test("a concurrency rejection does not spend a per-minute token", async () => {
-  const { store, puts } = makeStore();
-  const u = user();
-  const cfg = limits({ maxConcurrent: 1, queueWaitMs: 0 });
-
-  const held = withRateLimit(store, u, () => sleep(60), cfg);
-  await sleep(10);
-  await assert.rejects(() => withRateLimit(store, u, async () => "second", cfg));
-  await held;
-
-  // Only the call that actually ran should have been counted.
-  assert.equal(puts.length, 1);
+test("concurrency: a newcomer does not overtake the queue when a lost slot comes back", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
+  try {
+    const limiter = new CallLimiter();
+    const cfg = limits({ maxConcurrent: 1, queueWaitMs: 30 });
+    await limiter.acquire(cfg);
+    const waiting = limiter.acquire(cfg);
+    mock.timers.tick(61_000);
+    const newcomer = limiter.acquire(cfg);
+    assert.deepEqual([(await waiting).status, (await newcomer).status], ["ok", "concurrent"]);
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 // ── Envelope handed to the model ─────────────────────────────────
