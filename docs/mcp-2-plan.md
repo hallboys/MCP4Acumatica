@@ -1,6 +1,6 @@
 # Plan: MCP 2.0 (protocol 2026-07-28)
 
-Status: **Stage 1 shipped in 0.58.0 and 0.59.0. Stage 2 ships in 0.60.0. Stages 3 and 4 are built and running on a test worker, not in production.** Stages 5 and 6
+Status: **Stage 1 shipped in 0.58.0 and 0.59.0, stage 2 in 0.60.0. Stage 3 ships in 0.61.0, switched off. Stage 4 is built and running on a test worker, not in production.** Stages 5 and 6
 wait for client evidence. Written 2026-12-26 against `agents` 0.38.1 and
 `@modelcontextprotocol/server` 2.6.0. The riskiest parts were prototyped locally (section 2).
 
@@ -251,7 +251,7 @@ and release notes state which protocol versions are supported and that 2026-07-2
 
 ## 5. Client test matrix
 
-| Client | 2.0 support | Before stage 3 reaches production |
+| Client | 2.0 support | Before it is switched on in production |
 |---|---|---|
 | Claude (web, desktop, mobile) | Yes; already tries it | Required |
 | Claude Code | Yes, including approval prompts | Required |
