@@ -67,7 +67,8 @@ function setup(options: { vars?: Json } = {}) {
     },
     TOKEN_MANAGER: {
       idFromName: (name: string) => name,
-      get: (user: string) => ({ getAccessToken: async () => ({ status: "ok", accessToken: user }) }),
+      get: (user: string) => ({ getAccessToken: async (_: string, rejected?: string) =>
+        rejected ? { status: "reauth", message: "sign in again" } : { status: "ok", accessToken: user } }),
     },
     AUDIT_LOG: {
       idFromName: (name: string) => name,
@@ -361,6 +362,17 @@ test("a write that fails needs a new approval", async () => {
   assert.match(text(await t.call({ payload: PAYLOAD }, q.answer(YES))), /already used/);
   assert.equal(t.writes(), 1);
   assert.deepEqual(t.outcomes(), ["asked", "approved", "failed", "rejected"]);
+});
+
+test("a write refused because the login ended is not reported as possibly saved", async () => {
+  const t = setup();
+  const q = await t.ask();
+  t.state.put = () => new Response("", { status: 401 });
+  const reply = text(await t.call({ payload: PAYLOAD }, q.answer(YES)));
+  assert.match(reply, /sign in again/);
+  assert.doesNotMatch(reply, /may have been saved/);
+  assert.equal(t.writes(), 1);
+  assert.deepEqual([t.last().outcome, t.last().dryRun], ["failed", true]);
 });
 
 test("turning writes off stops a write that is already approved", async () => {

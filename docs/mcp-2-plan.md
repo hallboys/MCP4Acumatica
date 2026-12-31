@@ -1,6 +1,6 @@
 # Plan: MCP 2.0 (protocol 2026-07-28)
 
-Status: **Stage 1 shipped in 0.58.0 and 0.59.0, stage 2 in 0.60.0, stage 3 in 0.61.0, switched off. Stage 4 ships in 0.62.0: nothing can write until the switch is on.** Stages 5 and 6
+Status: **Stage 1 shipped in 0.58.0 and 0.59.0, stage 2 in 0.60.0, stage 3 in 0.61.0, switched off. Stage 4 shipped in 0.62.0: nothing can write until the switch is on.** Stages 5 and 6
 wait for client evidence. Written 2026-12-26 against `agents` 0.38.1 and
 `@modelcontextprotocol/server` 2.6.0. The riskiest parts were prototyped locally (section 2).
 
@@ -136,8 +136,32 @@ sign-in flow and a fake Acumatica:
 - Difference to know about: the 2.0 handler refuses requests whose `Origin` is another website
   (403). The session path accepts them. This matters only for clients that run inside a web page.
 
-**Still to test on the test worker:** real clients, a token refresh, the looser concurrency cap, and
-what Claude does when the switch is turned off again.
+**Switching it off again (2026-12-30, on the test worker, 0.62.0).** Claude goes back to the old
+protocol by itself, without a new sign-in:
+- A chat that had used 2.0 earlier asked again which protocol the server speaks and carried on. No
+  call failed.
+- A session that had used 2.0 one and a half minutes before lost one call (400, "Unsupported protocol
+  version"). Its next call worked. So expect open sessions to lose at most about one call each.
+- A write request gave a preview, and Claude said that nothing was saved.
+- Switched on again, a session that had just fallen back stayed on the old protocol, without an error.
+  How long it does so is unknown. Until then, writes from it are previews only.
+- After a deploy it took up to about a minute until every request reached the new version.
+- On the old protocol, calls from a Claude chat were logged with the client name `claude-code`, so
+  that name does not tell Claude's apps apart.
+
+**A really dead login (2026-12-30, on the test worker, 26R2, with Claude).** The user revoked the
+app's access under their own profile (SM203010) and then ran an inquiry in the same chat:
+- Acumatica rejected the token before its expiry and also refused the refresh (`invalid_grant`), so
+  revoking ends both tokens.
+- The call returned an error, Claude's next request got a 401, and Claude asked for a new sign-in. After it, the
+  same chat worked again, on 2.0.
+- Preparing this test showed two gaps, on both paths and since before 2.0, now fixed: a login that
+  Acumatica ends early kept failing until its token expired, and Generic Inquiry tools hid a dead
+  login instead of asking for a new sign-in.
+- Seen on the way, not fixed: the browser opened `/callback` twice, dropped the first request, and the
+  second got "Invalid or expired state" (400). Connecting again worked.
+
+**Still to test on the test worker:** the looser concurrency cap.
 
 **Done when:** each client in section 5 passes on the test worker, including a login, a token
 refresh, overlapping calls and a forced re-auth, followed by a quiet week in production.
@@ -252,6 +276,7 @@ release gets one number, set when that release is prepared:
 | 0.60.0 | Stage 2: shared tool layer, no change for users |
 | 0.61.0 | Stage 3: protocol 2026-07-28 available, off by default |
 | 0.62.0 | Stage 4: a person approves every write. **Breaking** for users of write tools |
+| 0.62.1 | Fix: a login that Acumatica ends leads to a new sign-in at once |
 | 1.0.0 | 2026-07-28 on by default, proven in production, and `McpAgent` removed (stage 6) |
 
 Fixes between these take a patch number, and an unplanned feature release moves the later numbers
@@ -265,8 +290,8 @@ and release notes state which protocol versions are supported and that 2026-07-2
 |---|---|---|
 | Claude (web, desktop, mobile) | Yes; already tries it | Required |
 | Claude Code | Yes, including approval prompts | Required |
-| Microsoft 365 Copilot | **Unknown** | Required if in use |
-| ChatGPT | **Unclear** | Required if in use |
+| Microsoft 365 Copilot | **Unknown** | Not needed: not in use here |
+| ChatGPT | **Unclear** | Not needed: not in use here |
 
 A client that does not speak 2.0 should stay on the old path. That is the design, but it is only
 proven per client by testing.
@@ -275,7 +300,7 @@ proven per client by testing.
 
 | Risk | Handling |
 |---|---|
-| Claude moves to 2.0 as soon as it is on, and something is wrong | Turn `MCP_2026_ENABLED` off. Whether Claude falls back at once or needs a reconnect is **unknown**: test it in stage 3. |
+| Claude moves to 2.0 as soon as it is on, and something is wrong | Turn `MCP_2026_ENABLED` off. Tested with Claude: it falls back by itself; a session in the middle of its work can lose one call. |
 | Two paths drift apart | The shared layer from stage 2, plus a test comparing both tool lists. |
 | SDK v2 rejects or rewords something v1 accepted | Snapshot tests, and a real `/mcp` call under `wrangler dev`. Type checks and unit tests missed the `WeakRef` failure in 0.57.1. |
 | Audit entries lost while moving | Stage 1 ships alone, and its audit entries are compared with the worker logs before stage 2 ships. |
@@ -293,4 +318,5 @@ first. Do not combine it with any stage above.
 **Made:** the audit log gets its own Durable Object, the work goes through stage 4, and clients that
 cannot ask a person get a preview only. Versions stay at 0.x until `McpAgent` is gone.
 
-**Open:** which clients are in use besides Claude? This sets the test list.
+No clients besides Claude are in use here (2026-12-30), so Copilot and ChatGPT are not tested. Other
+deployments should test theirs before switching 2.0 on.

@@ -16,9 +16,9 @@ export class DOTokenProvider implements ITokenProvider {
     this.namespace = namespace;
   }
 
-  getAccessToken(username: string): Promise<TokenResult> {
+  getAccessToken(username: string, rejectedToken?: string): Promise<TokenResult> {
     const id = this.namespace.idFromName(username);
     const stub = this.namespace.get(id);
-    return stub.getAccessToken(username);
+    return stub.getAccessToken(username, rejectedToken);
   }
 }

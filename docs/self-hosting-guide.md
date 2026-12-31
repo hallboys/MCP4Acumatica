@@ -250,7 +250,7 @@ const appEnv: AppEnv = {
 
 ### 2b. Implement `ITokenProvider` (token-refresh serialization)
 
-`AppEnv` requires a `tokenProvider: ITokenProvider` (`src/lib/token-provider.ts`) — a `getAccessToken(username)` that returns a fresh access token. **This must serialize refreshes per user.** Acumatica's IdentityServer rotates the refresh token on every use, so two concurrent refreshes of the same user's token race: the loser submits an already-rotated token and is rejected. On Cloudflare a per-user Durable Object provides the lock for free; self-hosted you supply your own.
+`AppEnv` requires a `tokenProvider: ITokenProvider` (`src/lib/token-provider.ts`) — a `getAccessToken(username, rejectedToken?)` that returns a fresh access token. **This must serialize refreshes per user.** Acumatica's IdentityServer rotates the refresh token on every use, so two concurrent refreshes of the same user's token race: the loser submits an already-rotated token and is rejected. On Cloudflare a per-user Durable Object provides the lock for free; self-hosted you supply your own.
 
 The shared `refreshAcumaticaToken(config, refreshToken, username)` helper (exported from `src/auth/acumatica-oauth.ts`) does the HTTP call + transient-vs-permanent classification; your provider only needs to add storage + a per-user lock around it. Sketch with a Redis lock:
 
@@ -263,8 +263,10 @@ import { refreshAcumaticaToken, type AcumaticaTokenConfig } from "./auth/acumati
 class LockingTokenProvider implements ITokenProvider {
   constructor(private store: IKeyValueStore, private redis: Redis, private cfg: AcumaticaTokenConfig & { cookieKey: string }) {}
 
-  async getAccessToken(username: string): Promise<TokenResult> {
+  async getAccessToken(username: string, rejectedToken?: string): Promise<TokenResult> {
     // 1. read stored token; if access token has >60s life, return { status: "ok", accessToken }
+    //    Exception: it equals rejectedToken, which Acumatica just answered with 401 (e.g. access
+    //    was revoked). Then go on and refresh it, but at most once in 30 minutes per user.
     // 2. acquire a per-user lock (e.g. SET lock:{username} NX PX 10000, spin/back-off if held)
     // 3. re-read inside the lock (another holder may have just refreshed)
     // 4. call refreshAcumaticaToken(this.cfg, decrypt(stored.refresh_token), username)

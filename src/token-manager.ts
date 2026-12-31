@@ -12,6 +12,10 @@ import { decryptString, encryptString } from "./lib/crypto";
 import { pickAcumaticaTargetEnv } from "./lib/acumatica-target";
 
 const STORAGE_KEY = "token";
+/** When a token was last refreshed because Acumatica rejected it. */
+const EARLY_REFRESH_KEY = "early_refresh_at";
+/** Shortest time between two such refreshes (each opens an Acumatica session). */
+const EARLY_REFRESH_INTERVAL_MS = 30 * 60_000;
 
 /**
  * Per-user Acumatica token owner. One instance per user (the namespace is
@@ -36,14 +40,23 @@ export class TokenManager extends DurableObject<Env> {
   // not the per-isolate best-effort the old inflightLookups map provided.
   private inflight: Promise<TokenResult> | null = null;
 
-  /** Resolve a valid access token, refreshing (once, serialized) if needed. */
-  async getAccessToken(username: string): Promise<TokenResult> {
-    if (this.inflight) return this.inflight;
-    const p = this.resolve(username);
+  /**
+   * Resolve a valid access token, refreshing (once, serialized) if needed.
+   * With `rejectedToken`, also refresh a token that has not expired yet but
+   * that Acumatica refused (see `ITokenProvider`).
+   */
+  async getAccessToken(username: string, rejectedToken?: string): Promise<TokenResult> {
+    // Join the lookup in progress, unless all it found is the rejected token.
+    while (this.inflight) {
+      const result = await this.inflight;
+      if (result.status !== "ok" || result.accessToken !== rejectedToken) return result;
+    }
+    const p = this.resolve(username, rejectedToken);
     this.inflight = p;
-    p.finally(() => {
+    const clear = () => {
       if (this.inflight === p) this.inflight = null;
-    });
+    };
+    p.then(clear, clear);
     return p;
   }
 
@@ -56,14 +69,20 @@ export class TokenManager extends DurableObject<Env> {
    */
   async setToken(stored: StoredToken): Promise<void> {
     await this.ctx.storage.put(STORAGE_KEY, stored);
+    await this.ctx.storage.delete(EARLY_REFRESH_KEY);
     // Drop any in-flight refresh racing against this fresh token.
     this.inflight = null;
   }
 
-  private async resolve(username: string): Promise<TokenResult> {
+  private async resolve(username: string, rejectedToken?: string): Promise<TokenResult> {
     let stored: StoredToken | undefined;
+    let refreshEarly = false;
     try {
       stored = await this.readToken(username);
+      if (rejectedToken !== undefined && stored?.access_token === rejectedToken) {
+        const last = (await this.ctx.storage.get<number>(EARLY_REFRESH_KEY)) ?? 0;
+        refreshEarly = Date.now() - last >= EARLY_REFRESH_INTERVAL_MS;
+      }
     } catch (e) {
       this.logOutcome(username, "transient", "storage_read_error");
       return { status: "transient", message: e instanceof Error ? e.message : "storage error" };
@@ -79,9 +98,10 @@ export class TokenManager extends DurableObject<Env> {
     }
 
     // Still has at least 60s of life — use it as-is.
-    if (stored.expires_at > Date.now() + 60_000) {
+    if (!refreshEarly && stored.expires_at > Date.now() + 60_000) {
       return { status: "ok", accessToken: stored.access_token };
     }
+    if (refreshEarly) this.logOutcome(username, "refreshing", "rejected_by_acumatica");
 
     if (!stored.refresh_token) {
       this.logOutcome(username, "reauth", "no_refresh_token");
@@ -114,6 +134,13 @@ export class TokenManager extends DurableObject<Env> {
       username
     );
 
+    // The user may have signed in again meanwhile. That login counts: do not
+    // overwrite it, and do not report it dead because the old one is.
+    const latest = await this.ctx.storage.get<StoredToken>(STORAGE_KEY);
+    if (latest && latest.access_token !== stored.access_token) {
+      return { status: "ok", accessToken: latest.access_token };
+    }
+
     if (outcome.status === "ok") {
       const encryptedRefresh = await encryptString(
         outcome.refresh_token,
@@ -124,6 +151,7 @@ export class TokenManager extends DurableObject<Env> {
         refresh_token: encryptedRefresh,
         expires_at: Date.now() + outcome.expires_in * 1000,
       };
+      if (refreshEarly) await this.ctx.storage.put(EARLY_REFRESH_KEY, Date.now());
       await this.writeToken(username, next);
       return { status: "ok", accessToken: outcome.access_token };
     }
@@ -144,7 +172,7 @@ export class TokenManager extends DurableObject<Env> {
     };
   }
 
-  /** Structured diagnostic for any non-ok token resolution, so the cause of a
+  /** Structured diagnostic for any unusual token resolution, so the cause of a
    *  revoke is visible in `wrangler tail` / R2 logs. Never logs token material. */
   private logOutcome(username: string, status: string, reason: string): void {
     console.log(
@@ -192,8 +220,13 @@ export class TokenManager extends DurableObject<Env> {
   /** Write-through: DO storage (authoritative) + KV (warm backup, TTL'd). */
   private async writeToken(username: string, stored: StoredToken): Promise<void> {
     await this.ctx.storage.put(STORAGE_KEY, stored);
-    await this.env.TOKEN_STORE.put(`user_token:${username}`, JSON.stringify(stored), {
-      expirationTtl: USER_TOKEN_TTL_SECONDS,
-    });
+    try {
+      await this.env.TOKEN_STORE.put(`user_token:${username}`, JSON.stringify(stored), {
+        expirationTtl: USER_TOKEN_TTL_SECONDS,
+      });
+    } catch {
+      // Only a backup: the token above is saved and works.
+      this.logOutcome(username, "ok", "kv_backup_failed");
+    }
   }
 }

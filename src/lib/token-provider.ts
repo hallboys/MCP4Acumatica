@@ -29,6 +29,14 @@ export type TokenResult =
  * (e.g. Redis SETNX) around the same resolve logic.
  */
 export interface ITokenProvider {
-  /** Return a valid access token for the user, refreshing if necessary. */
-  getAccessToken(username: string): Promise<TokenResult>;
+  /**
+   * Return a valid access token for the user, refreshing if necessary.
+   *
+   * `rejectedToken` is a token Acumatica just answered with 401, e.g. because
+   * access was revoked. If it is still the stored one, refresh now although it
+   * has not expired, so a dead login ends in `reauth`. Return the same token if
+   * it was refreshed this way only minutes ago: each refresh opens another
+   * Acumatica session, so a 401 with another cause must not repeat it.
+   */
+  getAccessToken(username: string, rejectedToken?: string): Promise<TokenResult>;
 }
