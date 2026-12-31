@@ -5,9 +5,11 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
-## [Unreleased]
+## [0.61.0] - 2026-12-30
+Supported MCP protocol versions: 2025-11-25 and earlier, as before. 2026-07-28 is optional and off by default.
+
 ### Added
-- **Optional support for MCP protocol 2026-07-28 ("MCP 2.0"), off by default** (`MCP_2026_ENABLED`, stage 3 of `docs/mcp-2-plan.md`). When it is `"true"`, clients that speak the new version are served on the same `/mcp` address without a session (`src/mcp-2026.ts`); all other clients keep the session path. Same tools, redaction, audit trail and sign-in, with these differences: **write tools are not offered on the new path** until writes can be approved by a person, admin settings apply within about two minutes, the concurrency limit is counted per isolate rather than per session, and requests from a web page on another site are refused. Not yet tried with a real client or a live Acumatica.
+- **Optional support for MCP protocol 2026-07-28 ("MCP 2.0"), off by default** (`MCP_2026_ENABLED`, stage 3 of `docs/mcp-2-plan.md`). When it is `"true"`, clients that speak the new version are served on the same `/mcp` address without a session (`src/mcp-2026.ts`); all other clients keep the session path. Same tools, redaction, audit trail and sign-in, with these differences: **write tools are not offered on the new path** until writes can be approved by a person, admin settings apply within about two minutes, the concurrency limit is counted per isolate rather than per session, and requests from a web page on another site are refused. Tried with claude.ai against a sandbox, not in production yet.
 - Audit entries record the client's protocol version, name and version (`protocolVersion`, `clientName`, `clientVersion`), as reported by the client.
 
 ### Fixed
