@@ -5,10 +5,14 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
-## [Unreleased]
+## [0.62.0] - 2026-12-30
+**Breaking if you use write tools:** nothing is saved without a person's approval, which needs `MCP_2026_ENABLED`. While that is off, write tools only show a preview.
+
+Supported MCP protocol versions: 2025-11-25 and earlier by default. 2026-07-28 is optional and off by default.
+
 ### Changed
-- **A person must now approve every write; the model can no longer approve its own** (stage 4 of `docs/mcp-2-plan.md`). The `confirm` argument is gone from write tools. Write tools are now also offered on protocol 2026-07-28. When the client can ask (MCP protocol 2026-07-28 with form elicitation, and `MCP_2026_ENABLED` on), it shows the person the record with its current and new values, and the write happens only if they tick the box. An approval is good for one write, by the same user, with exactly the values shown, within five minutes, and only if the record has not changed in the meantime. **Breaking if you use write tools:** clients that cannot ask, and every client while `MCP_2026_ENABLED` is off, now get a preview only. Approving also needs the `AUDIT_LOG` binding.
-- The approval question also says when a change to a customer's main contact or address changes (or may change) the billing or shipping one. Contacts are compared by `ContactID`; the `…ContactOverride` fields turned out not to be reliable. It also says what is not checked (a vendor record of the same company, other locations) and that the customer's own `Email` may be the main contact's. Phone numbers are compared without spaces and `( ) - . /`, because Acumatica returns `(555) 555-0100` as `555  555 0100`; a hidden phone number is removed from error messages in any of these formats.
+- **A person must now approve every write; the model can no longer approve its own** (stage 4 of `docs/mcp-2-plan.md`). The `confirm` argument is gone from write tools. Write tools are now also offered on protocol 2026-07-28. When the client can ask (MCP protocol 2026-07-28 with form elicitation, and `MCP_2026_ENABLED` on), it shows the person the record with its current and new values, and the write happens only if they tick the box. An approval is good for one write, by the same user, with exactly the values shown, within five minutes, and only if the record has not changed in the meantime. Clients that cannot ask, and every client while `MCP_2026_ENABLED` is off, now get a preview only. Approving also needs the `AUDIT_LOG` binding.
+- The approval question also says when a change to a customer's main contact or address changes (or may change) the billing or shipping one. Contacts are compared by `ContactID`; the `…ContactOverride` fields turned out not to be reliable. It also says what is not checked (a vendor record of the same company, other locations) and that a change to the customer's own `Email` also changes the main contact's e-mail. Phone numbers are compared without spaces and `( ) - . /`, because Acumatica returns `(555) 555-0100` as `555  555 0100`; a hidden phone number is removed from error messages in any of these formats.
 - The approval question stays readable in clients that drop its line breaks, as Claude does: changes are counted and numbered, values that stay the same are listed separately, and the warnings start with "Please note:". Characters that look like a double quote are escaped, because quotes are then the only sign of where a value ends.
 - `write_mutation` audit entries carry an `outcome` (`preview`, `asked`, `approved`, `declined`, `rejected`, `written`, `failed`) and an `approvalId` that links the steps of one write. If an approval cannot be recorded, nothing is written.
 - Write tools refuse an object or array where a plain value belongs, a redaction placeholder (`[REDACTED]`), values over 255 characters, and record keys with URL characters. They also refuse to run if the "Enable Write Tools" setting cannot be read.
@@ -16,6 +20,7 @@ prefix tracks the targeted Acumatica release, 2025 R2).
 
 ### Fixed
 - `acumatica_create_or_update_customer` listed address fields that the `Default` endpoint does not have. The address is now `MainContact.Address` with `AddressLine1`, `AddressLine2`, `City`, `State`, `PostalCode` and `Country`; the top-level `Phone1` is gone (use `MainContact.Phone1`).
+- Looking up a single record that does not exist now says "Record not found". Acumatica answers an unknown ID with a 500 ("No entity satisfies the condition"), which was passed on as "Acumatica internal error".
 - The audit trail no longer stores a write's raw payload beside its redacted fields, and an error for a refused write quotes only Acumatica's messages, not the record.
 
 ## [0.61.0] - 2026-12-30

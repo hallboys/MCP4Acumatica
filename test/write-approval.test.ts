@@ -14,6 +14,7 @@ const { handleMcp2026 } = await import("../src/mcp-2026.ts");
 const { canShowForm } = await import("../src/mcp-2026-approval.ts");
 const { describeWrite, hashPayload, unconfirmedFields, hideValues } = await import("../src/tools/write-approval.ts");
 const { hmacSign } = await import("../src/lib/crypto.ts");
+const { isRecordMissing } = await import("../src/lib/acumatica-client.ts");
 const logged: string[] = [];
 mock.method(console, "log", (line: string) => { logged.push(line); });
 mock.method(console, "error", (line: string) => { logged.push(line); });
@@ -49,7 +50,9 @@ function setup(options: { vars?: Json } = {}) {
   const objects = new Map<string, AuditBuffer>();
   const http: { method: string; path: string; body?: Json; auth: string | null }[] = [];
   const state = {
-    settleFails: false, settleReplyLost: false, kvFails: false, getFails: false,
+    settleFails: false, settleReplyLost: false, kvFails: false,
+    /** The body of a 500 answer to every GET. */
+    getFails: undefined as Json | undefined,
     /** Replaces the fake's answer to a PUT. */
     put: undefined as (() => Response) | undefined,
   };
@@ -122,10 +125,13 @@ function setup(options: { vars?: Json } = {}) {
       return Response.json(merge((customers[key] ??= { CustomerID: { value: key } }), body));
     }
     const key = decodeURIComponent(pathname.split("/").at(-1)!);
-    if (state.getFails) return Response.json({ message: "busy" }, { status: 500 });
+    if (state.getFails) return Response.json(state.getFails, { status: 500 });
     if (key === "LOCKED") return Response.json({}, { status: 403 });
     if (key === "A B") return Response.json(customers.C1);
-    return customers[key] ? Response.json(customers[key]) : Response.json({}, { status: 404 });
+    // The real one answers an unknown key like this, not with 404.
+    return customers[key]
+      ? Response.json(customers[key])
+      : Response.json({ message: "An error has occurred.", exceptionMessage: "No entity satisfies the condition." }, { status: 500 });
   };
 
   async function call(args: Json, extra: Json = {}, { user = "jane", caps = { elicitation: { form: {} } } as Json, name = WRITER } = {}) {
@@ -410,6 +416,44 @@ test("a new record is described as new, with or without an ID", async () => {
   assert.match(named.message, /^Create a new Customer "C9" in Acumatica \(Co, erp\.example\)\?/);
 });
 
+test("a record can be created under an ID the user chose", async () => {
+  const t = setup();
+  const payload = '{"CustomerID":"C9","CustomerName":"Acme"}';
+  const q = await t.ask(payload);
+  const reply = JSON.parse(text(await t.call({ payload }, q.answer(YES))));
+  assert.equal(reply.recordKey, "C9");
+  assert.equal(reply.warning, undefined);
+  assert.equal(t.writes(), 1);
+  assert.deepEqual(t.outcomes(), ["asked", "approved", "written"]);
+});
+
+test("if someone else creates that ID after the question, nothing is written", async () => {
+  const t = setup();
+  const payload = '{"CustomerID":"C9","CustomerName":"Acme"}';
+  const q = await t.ask(payload);
+  t.customers.C9 = { CustomerID: { value: "C9" }, CustomerName: { value: "Someone else's" } };
+  assert.match(text(await t.call({ payload }, q.answer(YES))), /changed after the user was asked/);
+  assert.equal(t.writes(), 0);
+});
+
+test("only Acumatica's own words for a missing record count as missing", async () => {
+  const missing = "No entity satisfies the condition.";
+  assert.ok(isRecordMissing(404, ""));
+  assert.ok(isRecordMissing(500, JSON.stringify({ message: "An error has occurred.", exceptionMessage: missing })));
+  for (const [status, body] of [
+    [500, ""], [500, "null"], [500, missing], [500, JSON.stringify({ message: "An error has occurred." })],
+    [500, JSON.stringify({ exceptionMessage: "Object reference not set." })],
+    [500, JSON.stringify({ exceptionMessage: `Lock failed. ${missing}` })],
+    [503, JSON.stringify({ exceptionMessage: missing })], [403, JSON.stringify({ exceptionMessage: missing })],
+  ] as const) {
+    assert.equal(isRecordMissing(status, body), false, `${status} ${body}`);
+  }
+  const t = setup();
+  t.state.getFails = { message: "An error has occurred.", exceptionMessage: "Timeout expired." };
+  assert.match(text(await t.call({ payload: '{"CustomerID":"C9","CustomerName":"Acme"}' })), /^Error: Acumatica internal error/);
+  assert.deepEqual(t.outcomes(), []);
+});
+
 test("if the current record cannot be read, nobody is asked", async () => {
   const t = setup();
   const reply = await t.call({ payload: '{"CustomerID":"LOCKED","Status":"Inactive"}' });
@@ -606,11 +650,11 @@ test("a write that never left the server is logged as not sent", async () => {
 test("if the second look at the record fails, the approval can still be used", async () => {
   const t = setup();
   const q = await t.ask();
-  t.state.getFails = true;
+  t.state.getFails = { message: "busy" };
   assert.match(text(await t.call({ payload: PAYLOAD }, q.answer(YES))), /^Error: Acumatica internal error/);
   assert.equal(t.writes(), 0);
   assert.equal(t.last().reason, "record_not_read");
-  t.state.getFails = false;
+  t.state.getFails = undefined;
   await t.call({ payload: PAYLOAD }, q.answer(YES));
   assert.equal(t.writes(), 1);
 });
@@ -780,13 +824,27 @@ test("the person is told when the billing or shipping address equals the main on
   assert.deepEqual(await ask(), [unknown("billing and shipping"), UNCHECKED]);
 });
 
-test("the person is told that the customer's own e-mail may be the main contact's", async () => {
+test("the person is told that the customer's own e-mail is the main contact's", async () => {
   const t = setup();
-  const message = (await t.ask('{"CustomerID":"C1","Email":"a@b.c"}')).message;
-  assert.deepEqual(notes(message), [
-    "Email may be the main contact's e-mail. If so, it also changes there and in every contact that is the same record.",
-    UNCHECKED,
-  ]);
+  const c = t.customers.C1!;
+  const ask = async (payload = '{"CustomerID":"C1","Email":"a@b.c"}') => notes((await t.ask(payload)).message);
+  const is = "Email is also the main contact's e-mail, so it changes there too.";
+  const shared = "This also changes the billing contact: it is the same contact record.";
+  const maybe = "Email may be the main contact's e-mail. If so, it also changes there and in every contact that is the same record.";
+  // Two different values now: then it cannot simply be the same field.
+  assert.deepEqual(await ask(), [maybe, UNCHECKED]);
+  c.MainContact.Email = { value: "123-45-6789 " };
+  assert.deepEqual(await ask(), [is, UNCHECKED]);
+  c.BillingContact.ContactID = { value: 7 };
+  assert.deepEqual(await ask(), [is, shared, UNCHECKED]);
+  // Both empty, as on the customer this was seen on.
+  c.Email = {};
+  c.MainContact.Email = {};
+  assert.deepEqual(await ask(), [is, shared, UNCHECKED]);
+  assert.deepEqual(await ask('{"CustomerID":"C1","Email":"a@b.c","MainContact":{"Phone1":"1"}}'), [is, shared, UNCHECKED], "said once");
+  assert.deepEqual(await ask('{"CustomerID":"C1","Email":""}'), [], "no change, nothing to say");
+  delete c.MainContact.Email;
+  assert.deepEqual(await ask(), [maybe, UNCHECKED], "a missing value is not an empty one");
 });
 
 test("a hidden phone number is hidden however Acumatica punctuates it", () => {

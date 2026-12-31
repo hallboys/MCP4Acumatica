@@ -72,6 +72,22 @@ export class AcumaticaApiError extends Error {
   }
 }
 
+/**
+ * Whether an error reply means "there is no such record". For an unknown key
+ * Acumatica answers 500 with this one exception text, not always 404. Any
+ * other 500 says nothing about the record.
+ */
+export function isRecordMissing(statusCode: number, body: string): boolean {
+  if (statusCode === 404) return true;
+  if (statusCode !== 500) return false;
+  try {
+    const reason: unknown = JSON.parse(body)?.exceptionMessage;
+    return typeof reason === "string" && /^no entity satisfies the condition\.?$/i.test(reason.trim());
+  } catch {
+    return false;
+  }
+}
+
 export class AcumaticaClient {
   private env: AppEnv;
   private acumaticaUsername: string;
@@ -380,6 +396,7 @@ export class AcumaticaClient {
     // of the response to be useful without piping arbitrary user-supplied
     // content back to the model through the error channel.
     const safe = (s: string) => trimForError(s);
+    if (isRecordMissing(status, body)) status = 404;
     switch (status) {
       case 400: {
         try {

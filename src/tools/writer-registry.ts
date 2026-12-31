@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { z } from "zod";
-import { AcumaticaApiError, AcumaticaClient, wrapFields, unwrapFields } from "../lib/acumatica-client";
+import { AcumaticaApiError, AcumaticaClient, isRecordMissing, wrapFields, unwrapFields } from "../lib/acumatica-client";
 import { logMutation, mutationRecord, type MutationEntry } from "../lib/logger";
 import { redactFields } from "../lib/redact";
 import { writesEnabled } from "./tool-annotations";
@@ -207,7 +207,7 @@ export async function runWriter(spec: WriterToolSpec, payload: string, context: 
       const path = `${spec.entity}/${encodeURIComponent(key)}`;
       current = unwrapFields(await client.get(path, spec.name, redact({ [keyField]: key }), query)) as AcumaticaRecord;
     } catch (error) {
-      if (error instanceof AcumaticaApiError && error.statusCode === 404) return null;
+      if (error instanceof AcumaticaApiError && isRecordMissing(error.statusCode, error.body)) return null;
       throw error;
     }
     if (!sameKey(current?.[keyField], key)) {

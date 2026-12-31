@@ -134,7 +134,7 @@ export interface SharedContacts {
   contact: string;
   /** The others, and what the person knows them as: `{ BillingContact: "billing" }`. */
   others: Readonly<Record<string, string>>;
-  /** The record's own e-mail field, which may be the contact's. */
+  /** The record's own e-mail field, which is also the contact's `Email`. */
   emailField?: string;
   /** Said with every change to the contact: what else can share it, unchecked. */
   unchecked: string;
@@ -147,17 +147,22 @@ export interface SharedContacts {
  * used: seen live, ShippingContactOverride is true on customers whose shipping
  * contact is the main one. Addresses have no ID in this API. A linked address
  * always equals the main one, so an equal address "may" change and a different
- * one does not.
+ * one does not. The record's own e-mail is the contact's: seen live, writing it
+ * changed both. If the two differ now, that does not hold and the text says "may".
  */
 function sharedContactNotes(shared: SharedContacts, changed: string[], current: Record<string, unknown>): string[] {
   const inAddress = `${shared.contact}.Address.`;
   const address = changed.some((field) => field.startsWith(inAddress));
-  const contact = changed.some((field) => field.startsWith(`${shared.contact}.`) && !field.startsWith(inAddress));
   const email = shared.emailField !== undefined && changed.includes(shared.emailField);
+  const emailIsContacts = email && sameEmail(current, shared.emailField!, `${shared.contact}.Email`);
+  const contact =
+    emailIsContacts ||
+    changed.some((field) => field.startsWith(`${shared.contact}.`) && !field.startsWith(inAddress));
   const names = (compare: (other: string) => boolean | undefined, result: boolean | undefined) =>
     Object.keys(shared.others).filter((other) => compare(other) === result).map((other) => shared.others[other]!).join(" and ");
 
   const notes: string[] = [];
+  if (emailIsContacts) notes.push(`${shared.emailField} is also the main contact's e-mail, so it changes there too.`);
   if (contact) {
     const compare = (other: string) => sameContact(current, shared.contact, other);
     const [same, unknown] = [names(compare, true), names(compare, undefined)];
@@ -170,7 +175,7 @@ function sharedContactNotes(shared: SharedContacts, changed: string[], current: 
     if (same) notes.push(`This may also change the ${same} address: it is the same as the main address now.`);
     if (unknown) notes.push(`This may also change the ${unknown} address: Acumatica did not return enough to compare it.`);
   }
-  if (email) {
+  if (email && !emailIsContacts) {
     notes.push(`${shared.emailField} may be the main contact's e-mail. If so, it also changes there and in every contact that is the same record.`);
   }
   if (contact || address || email) notes.push(shared.unchecked);
@@ -181,6 +186,12 @@ function sharedContactNotes(shared: SharedContacts, changed: string[], current: 
 function sameContact(record: unknown, a: string, b: string): boolean | undefined {
   const [x, y] = [valueAt(record, `${a}.ContactID`), valueAt(record, `${b}.ContactID`)];
   return x === undefined || x === null || y === undefined || y === null ? undefined : x === y;
+}
+
+/** Both are in the record and equal. Two empty ones count as equal. */
+function sameEmail(record: unknown, a: string, b: string): boolean {
+  const [x, y] = [valueAt(record, a), valueAt(record, b)];
+  return x !== undefined && y !== undefined && (x ?? "") === (y ?? "");
 }
 
 /** undefined: no difference found, but some part was missing from the record. */

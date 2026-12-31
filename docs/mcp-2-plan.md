@@ -1,6 +1,6 @@
 # Plan: MCP 2.0 (protocol 2026-07-28)
 
-Status: **Stage 1 shipped in 0.58.0 and 0.59.0, stage 2 in 0.60.0. Stage 3 ships in 0.61.0, switched off. Stage 4 is built and running on a test worker, not in production.** Stages 5 and 6
+Status: **Stage 1 shipped in 0.58.0 and 0.59.0, stage 2 in 0.60.0, stage 3 in 0.61.0, switched off. Stage 4 ships in 0.62.0: nothing can write until the switch is on.** Stages 5 and 6
 wait for client evidence. Written 2026-12-26 against `agents` 0.38.1 and
 `@modelcontextprotocol/server` 2.6.0. The riskiest parts were prototyped locally (section 2).
 
@@ -10,8 +10,8 @@ the move is a second request path beside the current one, not an in-place upgrad
 
 ## 1. Why, and by when
 
-- **Human approval for writes.** Today the model confirms its own write by passing
-  `confirm: 'true'` (`src/tools/writer-registry.ts`). In 2.0 the server can pause a write and have
+- **Human approval for writes.** Before 0.62.0 the model confirmed its own write by passing
+  `confirm: 'true'`. In 2.0 the server can pause a write and have
   the client ask the person. This is the main user-visible gain.
 - **No session state.** Each request gets its own server instance, so there is no shared table of
   pending replies in which two overlapping calls could be mixed up.
@@ -204,10 +204,20 @@ it. The audit log has the question and the refusal under one approval ID, and no
 had a phone number that was already set, an address line that changed and a city that did not. The log
 does not store the text of the question, so it does not show how "(same number)" looked.
 
-**Still to test on the test worker:** whether a shared billing address follows the main one, what
-happens when nobody answers the question, a customer ID that Acumatica displays with a mask (it must
-come back as it was sent, or the write is refused), and whether the customer's own `Email` field is
-the main contact's e-mail, in which case the question should say that too.
+**The remaining tests (2026-12-30), from claude.ai chat.**
+- **A shared billing address follows the main one.** After a write to the main address only, the next
+  question found the billing and shipping addresses equal to it, with the new text in them.
+- **The customer's own `Email` is the main contact's e-mail.** A write to `Email` alone also changed
+  it in the main, billing and shipping contacts, which are one record (checked on one customer). The
+  question now says so when the two values are equal, and "may" when they are not.
+- **A new customer under a chosen ID** could not be created: for an unknown ID Acumatica answers 500
+  with "No entity satisfies the condition", and only a 404 counted as "does not exist yet". Fixed;
+  then a customer was created with one approval and one write.
+- **Nobody answers:** 10 minutes after the question no answer had reached the server and nothing was
+  written. The log then has an `asked` entry and nothing after it. The five-minute limit was
+  therefore not reached live; it is covered by unit tests.
+- **IDs shown with a mask:** no such ID was found. An ID typed without its dash does not match the
+  record, so the question offers to *create* a customer, which the person has to notice.
 
 **Done when:** every misuse case from the prototype is an automated test, and a person has approved
 and declined a real write in Claude against the test tenant.
