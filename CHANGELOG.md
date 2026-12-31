@@ -5,6 +5,13 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.62.4] - 2026-12-31
+Supported MCP protocol versions: 2025-11-25 and earlier by default. 2026-07-28 is optional and off by default.
+
+### Fixed
+- **A result that is too large no longer disappears.** The `agents` library saves every answer in the session's storage before sending it, and Cloudflare allows 8 MB per value. If the save failed, the answer was dropped without an error and Claude waited until it gave up. With characters such as "™" in the data, that happened above about 4 million characters. Such a result is now replaced by a message (`answer_too_large`) telling the AI to ask for less, and is logged as an error.
+- **A slow request to Acumatica now ends with a message instead of no answer.** Claude gives up on a call after about 2 minutes. The server now stops a tool call's requests after 100 seconds and tells the AI to narrow the request (`acumatica_too_slow`). A write that is cut off is reported as "may have been saved", like a broken connection. A slow call now also keeps its place in the limit of 3 simultaneous calls for as long as it can run; before, it stopped counting after 60 seconds.
+
 ## [0.62.3] - 2026-12-31
 Supported MCP protocol versions: 2025-11-25 and earlier by default. 2026-07-28 is optional and off by default.
 

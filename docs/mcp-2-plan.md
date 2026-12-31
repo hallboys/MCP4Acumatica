@@ -312,6 +312,7 @@ release gets one number, set when that release is prepared:
 | 0.62.1 | Fix: a login that Acumatica ends leads to a new sign-in at once |
 | 0.62.2 | Fix: the per-user rate limits hold across chats and isolates; calls wait up to 15 seconds |
 | 0.62.3 | Fix: a return page opened twice no longer ends the sign-in; docs links; `setup.sh` on fresh installs |
+| 0.62.4 | Fix: a result too large to deliver, or a request that takes too long, ends with a message instead of no answer |
 | 1.0.0 | 2026-07-28 on by default, proven in production, and `McpAgent` removed (stage 6) |
 
 Fixes between these take a patch number, and an unplanned feature release moves the later numbers

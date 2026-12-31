@@ -354,6 +354,17 @@ The list/query tools (`acumatica_list_entities`, `acumatica_run_inquiry`, `acuma
 
 This turns the "don't paginate" rule into a semantic contract the model can read and act on — it is instructed to surface a clarifying request to the user rather than issue more tool calls. No server-side cooldown is enforced; the contract is the mechanism.
 
+### Answer Size and Time Limits
+
+Beyond a certain size or duration a client gets no answer at all, so the server ends the call first and says why (`src/lib/answer-limits.ts`):
+
+| Limit | Value | Reason | Message |
+|-------|-------|--------|---------|
+| Size of one answer | 4,000,000 characters | The session path saves each answer in Durable Object storage before sending it, and drops it silently when that fails. One value may take [8 MB](https://developers.cloudflare.com/durable-objects/platform/limits/), and text with any character outside Latin-1 (such as "™") takes two bytes per character. | `answer_too_large` |
+| Duration of one tool call | 100 s, including the wait for a free slot | Claude was seen to give up after about 120 s. | `acumatica_too_slow` |
+
+Both messages carry an `actionRequired` text: do not repeat the request, ask for less. They also say that no conclusion about missing records may be drawn. Both limits apply on both protocol paths, are fixed, and are logged as failed `tool_invocation` entries. When the time is up, the open request to Acumatica is cancelled and no further one is sent. Acumatica may still finish its work. A write that is cut off this way is reported as "may have been saved".
+
 ### Admin Console
 
 A web-based admin interface at `/docs/admin` for managing the MCP server without the wrangler CLI.
@@ -514,6 +525,7 @@ src/
 │   ├── metadata-cache.ts          # KV-backed cache (via IKeyValueStore)
 │   ├── blob-store.ts / index-store.ts / schema-search.ts  # schema-knowledge index access
 │   ├── rate-limiter.ts            # Concurrent + per-minute rate limits (configurable)
+│   ├── answer-limits.ts           # Size of an answer and duration of a call
 │   ├── preflight.ts               # Config diagnostics (admin page + /callback mapping)
 │   ├── logger.ts                  # Structured JSON audit logging
 │   ├── audit-buffer.ts            # Durable audit buffer used by AuditLog (no runtime imports)

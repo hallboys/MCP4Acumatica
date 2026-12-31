@@ -5,6 +5,7 @@ import type { AppEnv } from "../types/acumatica";
 import { getAcumaticaTokenForUser } from "../auth/acumatica-oauth";
 import { SLOT_HELD, withRateLimit } from "./rate-limiter";
 import { logHttpCall, logError } from "./logger";
+import { untilAborted } from "./answer-limits";
 import { parseAcumaticaJson } from "./response-parse";
 import { AcumaticaTargetError, acumaticaFetch, checkAcumaticaTarget } from "./acumatica-target";
 export { wrapFields, unwrapFields } from "./field-transforms";
@@ -115,6 +116,22 @@ export class AcumaticaClient {
   }
 
   /**
+   * `limited()` for reads. When the call ran out of time, the error of the cut-off
+   * request is replaced by the signal's own: Workers rejects with a copy that has
+   * lost its class. Not for writes, whose cut-off request may have been processed.
+   */
+  private async limitedRead<T>(fn: () => Promise<T>): Promise<T> {
+    return this.limited(async () => {
+      try {
+        return await fn();
+      } catch (error) {
+        this.env.callSignal?.throwIfAborted();
+        throw error;
+      }
+    });
+  }
+
+  /**
    * Run requests that belong together in one slot, so that none of them queues
    * between the others. Use only the client passed to `fn`: another one would
    * wait for a second slot. Counts as one call per minute.
@@ -136,7 +153,7 @@ export class AcumaticaClient {
     params: Record<string, unknown> = {},
     query: Record<string, string> = {}
   ): Promise<T> {
-    return this.limited(async () => {
+    return this.limitedRead(async () => {
       const start = Date.now();
       const url = this.buildUrl(path, query);
 
@@ -187,7 +204,7 @@ export class AcumaticaClient {
     params: Record<string, unknown> = {},
     query: Record<string, string> = {}
   ): Promise<T> {
-    return this.limited(async () => {
+    return this.limitedRead(async () => {
       const start = Date.now();
       const odataBase = `${this.env.ACUMATICA_URL}/t/${this.env.ACUMATICA_TENANT}/api/odata/gi`;
       const separator = path ? "/" : "";
@@ -232,7 +249,7 @@ export class AcumaticaClient {
    * Fetch the OData GI $metadata document as raw XML text.
    */
   async getODataMetadata(toolName: string): Promise<string> {
-    return this.limited(async () => {
+    return this.limitedRead(async () => {
       const start = Date.now();
       const url = `${this.env.ACUMATICA_URL}/t/${this.env.ACUMATICA_TENANT}/api/odata/gi/$metadata`;
 
@@ -330,16 +347,20 @@ export class AcumaticaClient {
   }
 
   /**
-   * Send a request with the user's token. If Acumatica answers 401, have the
-   * token refreshed and send once more; a login that cannot be refreshed throws
-   * `ReauthRequiredError`, so the user is asked to sign in again. Resending is
-   * safe for writes too, because a 401 is refused before anything is processed.
+   * Send a request with the user's token. If time runs out before it is sent,
+   * this throws `CallTimeoutError`, so a write counts as not sent. If Acumatica
+   * answers 401, have the token refreshed and send once more; a login that cannot
+   * be refreshed throws `ReauthRequiredError`, so the user is asked to sign in
+   * again. Resending is safe for writes too, because a 401 is refused before
+   * anything is processed.
    */
   private async withToken(send: (token: string) => Promise<Response>): Promise<Response> {
-    const token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
+    const { callSignal } = this.env;
+    const token = await untilAborted(callSignal, getAcumaticaTokenForUser(this.env, this.acumaticaUsername));
     const response = await send(token);
     if (response.status !== 401) return response;
-    const fresh = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername, token).catch(async (error) => {
+    const refresh = getAcumaticaTokenForUser(this.env, this.acumaticaUsername, token);
+    const fresh = await untilAborted(callSignal, refresh).catch(async (error) => {
       await response.body?.cancel();
       throw error;
     });
@@ -359,12 +380,14 @@ export class AcumaticaClient {
         Authorization: `Bearer ${token}`,
         Accept: "application/json",
       },
+      signal: this.env.callSignal,
     });
   }
 
   /**
-   * A connection that breaks during a write leaves its result unknown. Reported
-   * as status 0, to tell it from an error raised before anything was sent.
+   * A connection that breaks, or runs out of time, during a write leaves its
+   * result unknown. Reported as status 0, to tell it from an error raised before
+   * anything was sent.
    */
   private async sent<T>(toolName: string, step: () => Promise<T>): Promise<T> {
     try {
@@ -372,7 +395,13 @@ export class AcumaticaClient {
     } catch (error) {
       if (error instanceof AcumaticaTargetError) throw error;
       logError(toolName, error);
-      throw new AcumaticaApiError(0, "", "The connection to Acumatica broke during the write.");
+      throw new AcumaticaApiError(
+        0,
+        "",
+        this.env.callSignal?.aborted
+          ? "Acumatica did not confirm the write in time."
+          : "The connection to Acumatica broke during the write."
+      );
     }
   }
 
@@ -391,6 +420,7 @@ export class AcumaticaClient {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
+      signal: this.env.callSignal,
     }));
   }
 

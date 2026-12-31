@@ -7,6 +7,7 @@
 import type { AppEnv } from "../types/acumatica";
 import type { ToolDefinition } from "./tool-catalog";
 import { ReauthRequiredError } from "../auth/acumatica-oauth.ts";
+import { AnswerTooLargeError, CallTimeoutError, MAX_ANSWER_CHARS, MAX_CALL_MS, answerLimitEnvelope, untilAborted } from "../lib/answer-limits.ts";
 import { logError, logRateLimit, logRedaction } from "../lib/logger.ts";
 import { RateLimitError, rateLimitEnvelope } from "../lib/rate-limiter.ts";
 import { ApprovalRequest, type ApprovalChannel } from "./write-approval.ts";
@@ -62,7 +63,7 @@ function withClient(entries: Record<string, unknown>[], client: ToolClient): Rec
  * known errors into MCP text content. Every tool call must go through here.
  */
 export async function executeTool(
-  tool: Pick<ToolDefinition, "name" | "run" | "auditParams" | "skipRedaction">,
+  tool: Pick<ToolDefinition, "name" | "run" | "isWriter" | "auditParams" | "skipRedaction">,
   args: Record<string, unknown>,
   session: ToolSession
 ): Promise<ToolCallResult> {
@@ -78,14 +79,19 @@ export async function executeTool(
   // param *keys* (filterExpression, topN, etc.) are not PII.
   const params = redactParamsForLog(tool.auditParams ? tool.auditParams(args) : args);
 
+  const timeLimit = new AbortController();
+  const timer = setTimeout(() => timeLimit.abort(new CallTimeoutError()), MAX_CALL_MS);
+
   try {
-    const result = await tool.run(args, {
-      env,
+    const running = tool.run(args, {
+      env: { ...env, callSignal: timeLimit.signal },
       username,
       audit: (entry) => { toolEntries.push(entry); },
       client: session.client,
       approval: session.approval,
     });
+    // A write must report itself how far it got; AcumaticaClient stops it in time.
+    const result = await (tool.isWriter ? running : untilAborted(timeLimit.signal, running));
     // Not redacted: the person has to see exactly what they approve. The tool
     // already redacted the values it read from Acumatica.
     const approvalRequest = result instanceof ApprovalRequest ? result : undefined;
@@ -98,6 +104,9 @@ export async function executeTool(
     if (redacted.length > 0) {
       entries.push(logRedaction(tool.name, username, redacted, session.client));
     }
+
+    const text = JSON.stringify(data, null, 2);
+    if (text.length > MAX_ANSWER_CHARS) throw new AnswerTooLargeError(text.length);
 
     // Log successful tool invocation. Per-HTTP-call logs are emitted
     // separately by AcumaticaClient as `acumatica_http_call`; this is
@@ -119,7 +128,7 @@ export async function executeTool(
     await session.recordAudit(withClient(entries, session.client));
 
     const content: ToolCallResult["content"] = [
-      { type: "text", text: JSON.stringify(data, null, 2) },
+      { type: "text", text },
     ];
     if (redacted.length > 0) {
       content.push({
@@ -184,7 +193,13 @@ export async function executeTool(
     const text =
       error instanceof RateLimitError
         ? JSON.stringify(rateLimitEnvelope(error), null, 2)
-        : `Error: ${message}`;
+        : error instanceof AnswerTooLargeError || error instanceof CallTimeoutError
+          ? JSON.stringify(answerLimitEnvelope(error, tool.isWriter), null, 2)
+          : `Error: ${message}`;
     return { content: [{ type: "text", text }] };
+  } finally {
+    clearTimeout(timer);
+    // Requests the tool left behind would otherwise keep their rate-limit slots.
+    timeLimit.abort();
   }
 }

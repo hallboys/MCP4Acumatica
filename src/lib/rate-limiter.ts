@@ -45,10 +45,10 @@ export interface RateLimitEnv {
   ACUMATICA_RATE_LIMIT_QUEUE_WAIT_MS?: string;
 }
 
-// Longest a single Acumatica call should plausibly take. A slot held longer is
-// treated as leaked (its caller was cancelled or its release got lost), so it
-// cannot eat into the user's cap for good.
-const STALE_SLOT_MS = 60_000;
+// A slot held longer is treated as leaked (its caller was cancelled or its
+// release got lost), so it cannot eat into the user's cap for good. Must exceed
+// MAX_CALL_MS (answer-limits.ts), or slow calls that still run stop counting.
+export const STALE_SLOT_MS = 120_000;
 
 const currentMinute = () => Math.floor(Date.now() / 60_000);
 

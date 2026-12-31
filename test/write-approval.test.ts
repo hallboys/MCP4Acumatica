@@ -58,6 +58,10 @@ function setup(options: { vars?: Json } = {}) {
     getFails: undefined as Json | undefined,
     /** Replaces the fake's answer to a PUT. */
     put: undefined as (() => Response) | undefined,
+    /** Runs before each token lookup. */
+    onToken: undefined as (() => Promise<never> | undefined) | undefined,
+    /** Replaces the answer to any request, given its method and signal. */
+    hang: undefined as ((method: string, signal: AbortSignal) => Promise<Response> | undefined) | undefined,
   };
   const calls = callCounter();
   const env: Json = {
@@ -72,7 +76,7 @@ function setup(options: { vars?: Json } = {}) {
     TOKEN_MANAGER: {
       idFromName: (name: string) => name,
       get: (user: string) => ({ ...calls(user), getAccessToken: async (_: string, rejected?: string) =>
-        http.length >= state.tokenFailsAfter ? { status: "transient", message: "busy" } :
+        (await state.onToken?.()) ?? http.length >= state.tokenFailsAfter ? { status: "transient", message: "busy" } :
         rejected ? { status: "reauth", message: "sign in again" } : { status: "ok", accessToken: user } }),
     },
     AUDIT_LOG: {
@@ -124,6 +128,8 @@ function setup(options: { vars?: Json } = {}) {
       url.searchParams.get("$expand"),
       "MainContact,MainContact/Address,BillingContact,BillingContact/Address,ShippingContact,ShippingContact/Address"
     );
+    const hanging = state.hang?.(method, init!.signal!);
+    if (hanging) return hanging;
     if (method === "PUT") {
       if (state.put) return state.put();
       const body = JSON.parse(String(init!.body));
@@ -656,6 +662,48 @@ test("a write with an unclear result says the record may have been saved", async
     assert.match(text(await t.call({ payload: PAYLOAD }, q.answer(YES))), /^Error: .*may have been saved.*Do not call this tool again/s);
     assert.deepEqual([t.last().outcome, t.last().reason, t.last().dryRun], ["failed", "unknown", false]);
   }
+});
+
+test("a write that runs out of time may have been saved; before the write, nothing was", async () => {
+  const LIMIT_MS = 100_000;
+  // The fake answers only when the request is stopped, like a hanging Acumatica.
+  let stopped: boolean | undefined;
+  const outOfTime = (signal: AbortSignal) => {
+    mock.timers.tick(LIMIT_MS);
+    stopped = signal?.aborted;
+    return Promise.reject(new Error(String(signal.reason))); // as Workers does
+  };
+  const run = async (at: "GET" | "PUT" | "token for the PUT") => {
+    const t = setup();
+    const q = await t.ask();
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      t.state.hang = (method, signal) => (method === at ? outOfTime(signal) : undefined);
+      const read = t.http.length + 1;
+      t.state.onToken = () => {
+        if (at !== "token for the PUT" || t.http.length < read) return undefined;
+        setImmediate(() => mock.timers.tick(LIMIT_MS));
+        return new Promise(() => {});
+      };
+      return { t, reply: text(await t.call({ payload: PAYLOAD }, q.answer(YES))) };
+    } finally {
+      mock.timers.reset();
+    }
+  };
+
+  const during = await run("PUT");
+  assert.match(during.reply, /^Error: Acumatica did not confirm the write in time\. The record may have been saved.*Do not call this tool again/s);
+  assert.deepEqual([during.t.last().outcome, during.t.last().reason], ["failed", "unknown"]);
+  assert.equal(stopped, true);
+
+  const before = await run("GET");
+  assert.equal(JSON.parse(before.reply).error, "acumatica_too_slow");
+  assert.deepEqual([before.t.writes(), before.t.last().outcome, before.t.last().reason], [0, "rejected", "record_not_read"]);
+  assert.match(JSON.parse(before.reply).actionRequired, /check the record in Acumatica first/);
+
+  const unsent = await run("token for the PUT");
+  assert.equal(JSON.parse(unsent.reply).error, "acumatica_too_slow");
+  assert.deepEqual([unsent.t.writes(), unsent.t.last().outcome, unsent.t.last().reason], [0, "failed", "not_sent"]);
 });
 
 test("a write that never left the server is logged as not sent", async () => {
