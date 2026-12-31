@@ -101,8 +101,8 @@ A [Hono](https://hono.dev) application that handles the Acumatica OAuth 2.0 auth
 
 A [Durable Object](https://developers.cloudflare.com/durable-objects/) that extends `McpAgent` from the `agents` SDK. Each MCP session gets its own DO instance with:
 
-- **`init()`** -- Registers all 49 tools with the MCP server
-- **`callTool()`** -- Wrapper that catches errors and returns MCP-formatted responses
+- **`init()`** -- Loads settings and registers the tools from the shared catalog (`src/tools/tool-catalog.ts`)
+- **Session logging and re-auth** -- The audit fallback buffer and grant revocation, passed to `executeTool()` for each call
 - **`this.props.acumaticaUsername`** -- The authenticated user's Acumatica username, set during the OAuth callback
 
 The DO binding must be named `MCP_OBJECT` (required by the `agents` SDK's `McpAgent.serve()`).
@@ -424,7 +424,7 @@ All 51 tools are registered in the `init()` method of `AcumaticaMcpServer`. Each
 3. **Zod schema** -- Parameter validation (MUST use simple types only)
 4. **Handler** -- Async function that calls the Acumatica API
 
-Registration goes through a thin wrapper (`this.tool(...)`) that records each `RegisteredTool` by name. At the end of `init()`, `applyToolPolicy()` applies MCP annotations from one central policy (`src/tools/tool-annotations.ts`) — `readOnlyHint: true` by default, `readOnlyHint: false` for the write tools and `acumatica_clear_cache` — and, when write tools are disabled, calls `disable()` on the write tools so they drop out of `tools/list`. Microsoft 365 Copilot federated connectors require `readOnlyHint` before enabling a tool; Claude treats annotations as hints. Hiding is visibility only: `runWriter` still enforces the kill switch on every call. **Register new tools with `this.tool(...)`, not `this.server.tool(...)`** — a direct registration skips the annotation policy.
+All tools are entries in one catalog, `src/tools/tool-catalog.ts`, which depends on no MCP SDK. `registerTools()` (`src/tools/register-tools.ts`) registers them on the server, and every call runs through `executeTool()` (`src/tools/call-tool.ts`). The catalog attaches MCP annotations to every entry from one central policy (`src/tools/tool-annotations.ts`) — `readOnlyHint: true` by default, `readOnlyHint: false` for the write tools and `acumatica_clear_cache`. When write tools are disabled, `registerTools()` calls `disable()` on them so they drop out of `tools/list`. Microsoft 365 Copilot federated connectors require `readOnlyHint` before enabling a tool; Claude treats annotations as hints. Hiding is visibility only: `runWriter` still enforces the kill switch on every call. **Add new tools to the catalog, never with `server.registerTool(...)` directly** — a direct registration skips the annotation policy, redaction and the audit trail.
 
 ### Tool Execution Flow
 
@@ -432,12 +432,12 @@ Registration goes through a thin wrapper (`this.tool(...)`) that records each `R
 MCP Client sends tool call
        │
        ▼
-AcumaticaMcpServer.init() registered handler
+registerTools() handler
        │
        ▼
-callTool() wrapper
+executeTool() wrapper
        │
-       ├── Error handling + field redaction
+       ├── Error handling, field redaction, audit entries, re-auth
        │
        ▼
 Tool handler (e.g., handleGetCustomer)
@@ -449,7 +449,6 @@ AcumaticaClient.get()
        ├── getAcumaticaTokenForUser() from store
        ├── fetch() to Acumatica API
        ├── Retry on 401
-       ├── logToolInvocation() audit log
        └── Return JSON
        │
        ▼
@@ -514,8 +513,13 @@ src/
 ├── platform/
 │   ├── cloudflare-kv-store.ts     # CF adapter for IKeyValueStore
 │   ├── cloudflare-r2-blob-store.ts # CF adapter for IBlobStore (index bucket)
-│   └── do-token-provider.ts       # DOTokenProvider — ITokenProvider over TokenManager
-├── tools/                         # Registry-driven getters + utility + schema-knowledge handlers
+│   ├── do-token-provider.ts       # DOTokenProvider — ITokenProvider over TokenManager
+│   └── cloudflare-app-env.ts      # buildAppEnv() — AppEnv from the CF bindings
+├── tools/                         # Tool catalog, call wrapper and handlers
+│   ├── tool-catalog.ts            # Every tool as data (TOOLS, availableTools)
+│   ├── call-tool.ts               # executeTool() — redaction, audit, errors, re-auth
+│   ├── register-tools.ts          # registerTools() — catalog → MCP SDK v1 server
+│   ├── tool-annotations.ts        # Central MCP annotation policy
 │   ├── getter-registry.ts         # 38 per-entity acumatica_get_* tools as data + runGetter
 │   ├── getter-errors.ts           # endpointAware404Message()
 │   ├── entity-list.ts             # acumatica_list_entities

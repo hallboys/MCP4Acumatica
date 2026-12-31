@@ -35,7 +35,11 @@ reports, feature ideas, and pull requests are all welcome.
   `z.string().optional()`, `z.string().default(...)`) — complex types break
   MCP client discovery. See `CLAUDE.md` for details.
 - Prefer extending `getter-registry.ts` over hand-writing per-entity
-  handlers when adding a single-record lookup tool.
+  handlers when adding a single-record lookup tool. Other tools go in
+  `tool-catalog.ts`; never register one on the server directly.
+- After an intended change to a tool's text, arguments or annotations, run
+  `UPDATE_SNAPSHOTS=1 npm test` and review the diff of
+  `test/snapshots/tools-list.json`.
 - Don't commit instance-specific values to `wrangler.jsonc` — it is the
   shared deploy template. Use `git update-index --skip-worktree` for local
   overrides (see `CLAUDE.md` § Configuration).

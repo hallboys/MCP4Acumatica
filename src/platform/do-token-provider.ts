@@ -10,7 +10,11 @@ import type { TokenManager } from "../token-manager";
  * concurrent sessions share one token owner, so refreshes serialize globally.
  */
 export class DOTokenProvider implements ITokenProvider {
-  constructor(private readonly namespace: DurableObjectNamespace<TokenManager>) {}
+  private readonly namespace: DurableObjectNamespace<TokenManager>;
+
+  constructor(namespace: DurableObjectNamespace<TokenManager>) {
+    this.namespace = namespace;
+  }
 
   getAccessToken(username: string): Promise<TokenResult> {
     const id = this.namespace.idFromName(username);

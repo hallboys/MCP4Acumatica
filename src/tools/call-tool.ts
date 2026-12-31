@@ -1,0 +1,165 @@
+// Copyright 2026 Hall Boys, Inc.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Imports use explicit `.ts` specifiers so this file can be unit-tested
+// (see allowImportingTsExtensions in tsconfig.json).
+
+import type { AppEnv } from "../types/acumatica";
+import type { ToolDefinition } from "./tool-catalog";
+import { ReauthRequiredError } from "../auth/acumatica-oauth.ts";
+import { logError, logRateLimit, logRedaction } from "../lib/logger.ts";
+import { RateLimitError, rateLimitEnvelope } from "../lib/rate-limiter.ts";
+import { redactFields, redactParamsForLog } from "../lib/redact.ts";
+
+/** Who is calling, and how this way of serving handles logging and re-auth. */
+export interface ToolSession {
+  env: AppEnv;
+  /** Acumatica username of the caller. */
+  username: string;
+  /**
+   * Admin-configured redaction settings. Required, so a caller that has not
+   * loaded them must say so with `undefined` instead of silently losing them.
+   */
+  redactPatterns: string | undefined;
+  redactSkip: string | undefined;
+  /** Store audit entries durably. Must not throw. */
+  recordAudit: (entries: Record<string, unknown>[]) => Promise<void>;
+  /** The caller's Acumatica login is dead: make their client sign in again. */
+  onReauthRequired: () => Promise<void>;
+}
+
+export type ToolCallResult = { content: Array<{ type: "text"; text: string }> };
+
+/**
+ * Run one tool call: redact sensitive fields, write the audit trail, and turn
+ * known errors into MCP text content. Every tool call must go through here.
+ */
+export async function executeTool(
+  tool: Pick<ToolDefinition, "name" | "run" | "auditParams" | "skipRedaction">,
+  args: Record<string, unknown>,
+  session: ToolSession
+): Promise<ToolCallResult> {
+  const start = Date.now();
+  const { env, username } = session;
+  const entries: Record<string, unknown>[] = [];
+  // Entries supplied by the tool itself (e.g. write_mutation from runWriter),
+  // so they land in the durable trail and not just `wrangler tail`.
+  const toolEntries: Record<string, unknown>[] = [];
+  // Scrub any SSN/card-shaped needles the model passed inside filter
+  // expressions or other string params. These go into the long-term
+  // audit log; the name-based redactor doesn't help here because the
+  // param *keys* (filterExpression, topN, etc.) are not PII.
+  const params = redactParamsForLog(tool.auditParams ? tool.auditParams(args) : args);
+
+  try {
+    const result = await tool.run(args, {
+      env,
+      username,
+      audit: (entry) => { toolEntries.push(entry); },
+    });
+
+    // Apply sensitive field redaction (uses KV config with env var fallback)
+    const { data, redactedFields: redacted } = tool.skipRedaction
+      ? { data: result, redactedFields: [] as string[] }
+      : redactFields(result, session.redactPatterns, session.redactSkip);
+
+    if (redacted.length > 0) {
+      logRedaction(tool.name, username, redacted);
+      entries.push({
+        level: "info",
+        type: "field_redaction",
+        timestamp: new Date().toISOString(),
+        tool: tool.name,
+        acumaticaUsername: username,
+        redactedFields: redacted,
+        redactedCount: redacted.length,
+      });
+    }
+
+    // Log successful tool invocation. Per-HTTP-call logs are emitted
+    // separately by AcumaticaClient as `acumatica_http_call`; this is
+    // the MCP-level outcome as seen by the model.
+    const invocationEntry = {
+      level: "info",
+      type: "tool_invocation",
+      timestamp: new Date().toISOString(),
+      tool: tool.name,
+      acumaticaUsername: username,
+      params,
+      status: "success",
+      durationMs: Date.now() - start,
+    };
+    console.log(JSON.stringify(invocationEntry));
+    entries.push(invocationEntry, ...toolEntries);
+    await session.recordAudit(entries);
+
+    const content: ToolCallResult["content"] = [
+      { type: "text", text: JSON.stringify(data, null, 2) },
+    ];
+    if (redacted.length > 0) {
+      content.push({
+        type: "text",
+        text: `[Note: ${redacted.length} sensitive field(s) were automatically redacted. Verify critical data directly in Acumatica.]`,
+      });
+    }
+    return { content };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "An unexpected error occurred.";
+
+    // Log failed tool invocation
+    logError(tool.name, error);
+    entries.push({
+      level: "error",
+      type: "tool_invocation",
+      timestamp: new Date().toISOString(),
+      tool: tool.name,
+      acumaticaUsername: username,
+      params,
+      status: "error",
+      durationMs: Date.now() - start,
+      error: message,
+    });
+
+    // Rate-limit rejections get their own durable entry so the admin console
+    // can answer "are the limits too tight?" — without this they're
+    // indistinguishable from Acumatica failures in the tool_error stream,
+    // and there'd be no data to tune the (now configurable) caps against.
+    if (error instanceof RateLimitError) {
+      entries.push(
+        logRateLimit({
+          timestamp: new Date().toISOString(),
+          tool: tool.name,
+          acumaticaUsername: username,
+          limit: error.limit,
+          limitValue: error.limitValue,
+          retryAfterSeconds: error.retryAfterSeconds,
+          waitedMs: error.waitedMs,
+        })
+      );
+    }
+
+    // A dry-run mutation entry may already have been collected before a later
+    // failure — persist it too so the attempt is in the durable trail.
+    entries.push(...toolEntries);
+    await session.recordAudit(entries);
+
+    // Hard auth failure: revoke the MCP grant so the next request 401s and
+    // the client re-runs OAuth automatically instead of the user manually
+    // disconnecting/reconnecting. This turn still returns the error text;
+    // Claude typically retries, at which point the re-auth kicks in.
+    if (error instanceof ReauthRequiredError) {
+      await session.onReauthRequired();
+    }
+
+    // A rate-limit rejection is a server-side guardrail, not a failed query.
+    // Return a structured envelope (retryAfterSeconds + explicit "don't
+    // reword, don't switch tools, don't loop" guidance) rather than a bare
+    // error string, which the model tends to answer by retrying instantly or
+    // by trying a different tool. Same pattern as the truncation envelope.
+    const text =
+      error instanceof RateLimitError
+        ? JSON.stringify(rateLimitEnvelope(error), null, 2)
+        : `Error: ${message}`;
+    return { content: [{ type: "text", text }] };
+  }
+}

@@ -37,13 +37,16 @@ function buildQueryUrl(base: string, query: Record<string, string>): string {
 }
 
 export class AcumaticaApiError extends Error {
-  constructor(
-    public statusCode: number,
-    public body: string,
-    message: string
-  ) {
+  // Declared explicitly, not as constructor parameter properties, which
+  // `node --test` cannot run (strip-only TypeScript).
+  statusCode: number;
+  body: string;
+
+  constructor(statusCode: number, body: string, message: string) {
     super(message);
     this.name = "AcumaticaApiError";
+    this.statusCode = statusCode;
+    this.body = body;
   }
 }
 

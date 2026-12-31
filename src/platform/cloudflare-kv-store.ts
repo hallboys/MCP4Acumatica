@@ -8,7 +8,11 @@ import type { IKeyValueStore } from "../lib/kv-store";
  * This is a thin passthrough; every method maps 1:1 to the KVNamespace API.
  */
 export class CloudflareKVStore implements IKeyValueStore {
-  constructor(private kv: KVNamespace) {}
+  private kv: KVNamespace;
+
+  constructor(kv: KVNamespace) {
+    this.kv = kv;
+  }
 
   get(key: string): Promise<string | null> {
     return this.kv.get(key, "text");

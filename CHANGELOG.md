@@ -5,6 +5,13 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.60.0] - 2026-12-30
+### Changed
+- Internal: tool definitions and the per-call wrapper (redaction, audit, rate-limit reply, re-authorization) moved out of `src/index.ts` into `src/tools/tool-catalog.ts`, `call-tool.ts` and `register-tools.ts`, so a second way of serving the tools can share them. This is stage 2 of `docs/mcp-2-plan.md`. Tool names, descriptions, arguments, annotations and replies are unchanged.
+
+### Added
+- Tests that compare the full `tools/list` reply with a saved copy (`test/snapshots/tools-list.json`) and cover the per-call wrapper.
+
 ## [0.59.0] - 2026-12-30
 ### Changed
 - **Audit logging moved out of the MCP session object into its own per-user Durable Object, `AuditLog`** (binding `AUDIT_LOG`). Entries are saved durably before a tool call returns and written to R2 about 15 seconds later, in the same `do-logs/` layout, so the admin log viewer is unchanged. If R2 is unavailable the object keeps retrying every 30 seconds. A tool call waits at most 2.5 seconds for the object, then uses the session buffer. This is stage 1 of `docs/mcp-2-plan.md` and does not change any tool or the MCP protocol.

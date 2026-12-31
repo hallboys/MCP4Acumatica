@@ -42,8 +42,8 @@ export interface ComplexEntityInfo {
 }
 
 // Document entities whose non-key $filter can silently return [] (mode B).
-// Add entities here as they're discovered; keep src/index.ts's tool
-// description in sync when this list changes.
+// Add entities here as they're discovered; keep the
+// acumatica_list_entities description in src/tools/tool-catalog.ts in sync when this list changes.
 const COMPLEX_DOCUMENT_ENTITIES: ComplexEntityInfo[] = [
   { name: "PurchaseOrder", keyField: "OrderNbr" },
   { name: "PhysicalInventoryCount" },

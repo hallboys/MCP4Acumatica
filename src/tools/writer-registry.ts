@@ -52,8 +52,8 @@ export interface WriterToolSpec {
 
 /**
  * Registry of write tools (one entry = one MCP tool).
- * Adding a new entity: add one spec here; the registration loop in index.ts
- * picks it up automatically.
+ * Adding a new entity: add one spec here; tool-catalog.ts picks it up
+ * automatically.
  */
 export const WRITER_TOOLS: readonly WriterToolSpec[] = [
   {
