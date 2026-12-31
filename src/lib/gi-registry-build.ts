@@ -15,6 +15,7 @@ import {
 } from "./gi-registry";
 import { parseEdmxFunctions, enrichParams, findGiFunction, type FeedParamRow } from "./gi-parameters";
 import { loadGiMetadata } from "./gi-metadata";
+import { CallTimeoutError } from "./answer-limits";
 import { ReauthRequiredError } from "../auth/acumatica-oauth";
 
 /**
@@ -96,7 +97,8 @@ function isFresh(reg: GiRegistry): boolean {
 /**
  * Return the GI registry, building it lazily if stale/absent. Returns null when
  * no registry has ever been built (gate inactive). A build failure
- * degrades to the cached last-good, or null; only a dead login is thrown.
+ * degrades to the cached last-good, or null. Thrown are a dead login and, when
+ * there is no last-good, running out of time.
  */
 export async function getGiRegistry(env: AppEnv, acumaticaUsername: string): Promise<GiRegistry | null> {
   if (memo && memo.until > Date.now()) return memo.registry;
@@ -115,6 +117,9 @@ export async function getGiRegistry(env: AppEnv, acumaticaUsername: string): Pro
       // A dead login: let the wrapper ask for a new sign-in. Not remembered as
       // a failed build, which would outlast that sign-in.
       if (error instanceof ReauthRequiredError) throw error;
+      // Out of time says nothing about access. Without a copy to serve instead,
+      // null would wrongly mean that no GI is exposed.
+      if (error instanceof CallTimeoutError && !cached) throw error;
       buildFailedUntil.set(acumaticaUsername, Date.now() + BUILD_RETRY_MS);
       logError("gi_registry_build", error instanceof Error ? error.message : String(error));
     }
@@ -128,6 +133,14 @@ export async function getGiRegistry(env: AppEnv, acumaticaUsername: string): Pro
   // Build failed (or feeds not accessible). Serve the cached last-good if we
   // have one — keeps the gate enforced rather than flapping to inactive.
   return cached ? remember(cached) : null;
+}
+
+/**
+ * Errors after which a build must not go on with what it has: a registry with
+ * parts missing would be cached for everyone.
+ */
+function endsBuild(error: unknown): boolean {
+  return error instanceof ReauthRequiredError || error instanceof CallTimeoutError;
 }
 
 async function buildRegistry(env: AppEnv, acumaticaUsername: string): Promise<GiRegistry> {
@@ -147,7 +160,7 @@ async function buildRegistry(env: AppEnv, acumaticaUsername: string): Promise<Gi
   const functions = parseEdmxFunctions(metaXml);
   const paramRows = functions.size
     ? await fetchFeed<FeedParamRow>(client, FEED_PARAMS_GI, pageSize, "Name,ParamName").catch((error) => {
-        if (error instanceof ReauthRequiredError) throw error;
+        if (endsBuild(error)) throw error;
         logError("gi_registry_build", `${FEED_PARAMS_GI} unavailable — parameters carry no labels/defaults: ${error instanceof Error ? error.message : String(error)}`);
         return [] as FeedParamRow[];
       })
@@ -208,7 +221,7 @@ async function fetchFeed<T>(
       );
       next = resp.value || [];
     } catch (error) {
-      if (error instanceof ReauthRequiredError) throw error;
+      if (endsBuild(error)) throw error;
       logError(
         "gi_registry_build",
         `${giName}: paging stopped at ${rows.length} rows — ${error instanceof Error ? error.message : String(error)}`

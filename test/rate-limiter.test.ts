@@ -190,13 +190,13 @@ test("concurrency: users do not block each other", async () => {
   assert.deepEqual(await Promise.all([call("a"), call("b")]), ["ok", "ok"]);
 });
 
-test("concurrency: a slot that is never released comes back after a minute", async () => {
+test("concurrency: a slot that is never released comes back after two minutes", async () => {
   mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
   try {
     const limiter = new CallLimiter();
     const cfg = limits({ maxConcurrent: 1 });
     await limiter.acquire(cfg);
-    mock.timers.tick(59_000);
+    mock.timers.tick(119_000);
     assert.equal((await limiter.acquire(cfg)).status, "concurrent");
     mock.timers.tick(2_000);
     assert.equal((await limiter.acquire(cfg)).status, "ok");
@@ -313,7 +313,7 @@ test("concurrency: a newcomer does not overtake the queue when a lost slot comes
     const cfg = limits({ maxConcurrent: 1, queueWaitMs: 30 });
     await limiter.acquire(cfg);
     const waiting = limiter.acquire(cfg);
-    mock.timers.tick(61_000);
+    mock.timers.tick(121_000);
     const newcomer = limiter.acquire(cfg);
     assert.deepEqual([(await waiting).status, (await newcomer).status], ["ok", "concurrent"]);
   } finally {

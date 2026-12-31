@@ -4,6 +4,7 @@
 import type { AppEnv } from "../types/acumatica";
 import type { AcumaticaClient } from "./acumatica-client";
 import { getCached, setCached } from "./metadata-cache";
+import { CallTimeoutError } from "./answer-limits";
 import { ReauthRequiredError } from "../auth/acumatica-oauth";
 
 const GI_METADATA_TTL_SECONDS = 3600; // 1 hour
@@ -13,9 +14,9 @@ const GI_METADATA_TTL_SECONDS = 3600; // 1 hour
  *
  * Returns null — never "" — when it cannot be fetched (rate-limit slot
  * timeout, 5xx). A dead login is thrown instead, so the user is asked to sign
- * in again. Callers deciding whether a GI takes parameters
- * must treat null as "unknown" and refuse: an empty document parses as "no GI
- * has parameters", which would send a parameterized GI to its plain entity set
+ * in again, and so is a call that ran out of time. Callers deciding whether a
+ * GI takes parameters must treat null as "unknown" and refuse: an empty
+ * document parses as "no GI has parameters", which would send a parameterized GI to its plain entity set
  * and return unfiltered rows with no error. For the same reason an empty or
  * failed fetch is never cached.
  *
@@ -33,7 +34,7 @@ export async function loadGiMetadata(
   const cached = await getCached<string>(env.store, key);
   if (cached) return cached;
   const xml = await client.getODataMetadata(toolName).catch((error) => {
-    if (error instanceof ReauthRequiredError) throw error;
+    if (error instanceof ReauthRequiredError || error instanceof CallTimeoutError) throw error;
     return "";
   });
   if (!xml) return null;

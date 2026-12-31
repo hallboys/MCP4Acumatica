@@ -7,7 +7,7 @@ Remote MCP (Model Context Protocol) server on Cloudflare Workers that connects C
 - **License:** Apache 2.0 — Copyright 2026 Hall Boys, Inc.
 - **Copyright header** required on all `.ts` source files: `// Copyright 2026 Hall Boys, Inc.` + `// SPDX-License-Identifier: Apache-2.0`
 - **Git config (this repo only):** `user.email = saratvemuri@hallboys.com`
-- **Current tag:** `25R2-0.62.3`
+- **Current tag:** `25R2-0.62.4`
 - **Deployed at:** `https://mcp4acumatica.hallboys.com` (primary custom domain) / `https://acumatica-mcp.hallboys.com` (legacy alias, kept active during migration) / `https://mcp4acumatica.<account>.workers.dev` (workers.dev fallback)
 - **GitHub:** `https://github.com/hallboys/MCP4Acumatica`
 
@@ -91,7 +91,7 @@ Acumatica is the sole identity provider. Users log in with their Acumatica crede
 
 5. **Pagination refusal semantics:** The list/query tools (`acumatica_list_entities`, `acumatica_run_inquiry`, `acumatica_list_generic_inquiries`) hard-cap results at `ACUMATICA_MAX_RECORDS` (default 1000, runtime-overridable via the admin console → KV `config:acumatica_max_records`). When a response hits the cap, the tool returns a structured envelope `{ results, truncated: true, mayBeComplete: true, paginationSupported: false, actionRequired: "..." }` instructing the model to stop calling and ask the user to refine `filterExpression`/`titleFilter`. The envelope explicitly states that the result *may* be complete — Acumatica's contract API and OData GI endpoints don't report a total count, so a response exactly at the cap is indistinguishable from a larger underlying result set. Exception: with `ACUMATICA_GI_COUNT=true` (2026 R2+, see Configuration) `acumatica_run_inquiry` gets an exact `$count` and returns `totalCount` with `mayBeComplete: false`. No server-side cooldown — the semantic response is the mechanism. The numeric cap is validated at write time by the admin console (positive integer, ≤ 10 000) via `validateConfigValue()` in `src/lib/config.ts`; downstream readers additionally use `parsePositiveIntConfig()` to defend against bad env-var values.
 
-6. **Rate limiting.** `withRateLimit()` (`src/lib/rate-limiter.ts`) enforces two caps per Acumatica username: simultaneous calls and calls per calendar minute. The rules are in `CallLimiter`; on Cloudflare it lives in the user's **`TokenManager` DO** (`acquireCall`/`releaseCall`, reached through `DOCallLimiter`), the only place where all of a user's sessions and stateless requests meet. **Never count in module memory or KV again:** measured on the test worker on 2026-12-30, 2026-07-28 requests were spread over isolates and 8 of 8 calls ran at once with a cap of 3; a KV get/put counts a burst as one call. Slots and minute count are saved in DO storage (`calls`), because the runtime can drop an idle object from memory while a slow call still runs in the caller. A slot not released within 60 s is treated as leaked. If the limiter itself fails or does not answer (2.5 s beyond the queue wait), the call goes ahead (`rate_limiter_failed` log line), so test stand-ins for `TOKEN_MANAGER` need `acquireCall`/`releaseCall` (`test/helpers/call-counter.ts`) or the limit is silently off. Without `AppEnv.callLimiter` (self-host) calls are counted per process. The unit counted is an **HTTP call to Acumatica**, not a tool invocation — one tool call can make several.
+6. **Rate limiting.** `withRateLimit()` (`src/lib/rate-limiter.ts`) enforces two caps per Acumatica username: simultaneous calls and calls per calendar minute. The rules are in `CallLimiter`; on Cloudflare it lives in the user's **`TokenManager` DO** (`acquireCall`/`releaseCall`, reached through `DOCallLimiter`), the only place where all of a user's sessions and stateless requests meet. **Never count in module memory or KV again:** measured on the test worker on 2026-12-30, 2026-07-28 requests were spread over isolates and 8 of 8 calls ran at once with a cap of 3; a KV get/put counts a burst as one call. Slots and minute count are saved in DO storage (`calls`), because the runtime can drop an idle object from memory while a slow call still runs in the caller. A slot not released within 120 s is treated as leaked (must exceed `MAX_CALL_MS`). If the limiter itself fails or does not answer (2.5 s beyond the queue wait), the call goes ahead (`rate_limiter_failed` log line), so test stand-ins for `TOKEN_MANAGER` need `acquireCall`/`releaseCall` (`test/helpers/call-counter.ts`) or the limit is silently off. Without `AppEnv.callLimiter` (self-host) calls are counted per process. The unit counted is an **HTTP call to Acumatica**, not a tool invocation — one tool call can make several.
 
    **Configurable (0.41.0).** Both caps plus the queue wait are runtime settings (`config:rate_limit_max_concurrent` / `_max_per_minute` / `_queue_wait_ms`, env fallbacks `ACUMATICA_MAX_CONCURRENT` / `ACUMATICA_MAX_PER_MINUTE` / `ACUMATICA_RATE_LIMIT_QUEUE_WAIT_MS`, defaults 3 / 40 / 15000). `resolveRateLimits()` lives in `src/lib/config.ts` (not rate-limiter.ts — see the testability note below) and is called **once by `buildAppEnv()`** (from the DO's `init()`), stashing the resolved numbers on `AppEnv.rateLimits`; `withRateLimit()` takes them as a parameter and falls back to `DEFAULT_RATE_LIMITS` when absent (self-host adapters). Resolving per-session rather than per-call avoids three KV reads on every outbound request, at the cost of the usual "applies on the next DO instance" semantics. A zero or garbage cap falls back to the built-in default rather than being taken literally — otherwise one bad admin entry locks every user out.
 
@@ -197,6 +197,7 @@ src/
 │   ├── schema-search.ts           # ISchemaSearch + KeywordSchemaSearch (seam for future Vectorize impl)
 │   ├── docs-search.ts             # docs-catalog search + chunk resolution (import-free leaf, unit-tested)
 │   ├── rate-limiter.ts            # CallLimiter/withRateLimit() — per-user concurrency + per-minute limits (configurable; runtime-import-free)
+│   ├── answer-limits.ts           # MAX_ANSWER_CHARS / MAX_CALL_MS, their errors and answerLimitEnvelope() (import-free leaf, unit-tested)
 │   ├── server-info.ts             # SERVER_INFO — name and version reported to MCP clients (version string lives here)
 │   ├── logger.ts                  # Structured JSON audit logging (tool, auth, redaction events)
 │   ├── audit-buffer.ts            # AuditBuffer — durable buffer + R2 batching used by AuditLog (import-free leaf, unit-tested)
@@ -249,6 +250,7 @@ test/                              # Node built-in test runner (node --test, TS 
 ├── mcp-2026.test.ts               # 2026-07-28 path: switch, routing, identity, audit, re-auth, settings cache
 ├── write-approval.test.ts         # approval flow end to end: misuse, replays, expiry, audit steps, what the person sees
 ├── call-tool.test.ts              # executeTool: redaction, audit entries, re-auth order, rate-limit envelope
+├── answer-limits.test.ts          # too-large answers and hanging Acumatica requests, real tools through executeTool()
 ├── sign-in.test.ts                # /authorize → /callback → /consent: repeated /callback, restart limit, foreign browser
 ├── docs-site.test.ts              # follows every link on the docs site (pages, sections, repo files)
 ├── helpers/text-modules.ts        # lets a test import .md/.sh files as text, like wrangler
@@ -475,6 +477,21 @@ When the user says **"close session"**, perform all of the following:
 ## Known Issues / Tech Debt
 
 - **`overrides.miniflare.ws` in `package.json`** (2026-12-31): miniflare 5.20261217.1 pins a `ws` version with known holes. Remove the override once `npm ls ws` shows 8.23.4 or later without it. Development only.
+- **The `agents` transport drops an answer it cannot store** (found 2026-12-31, 0.21.0 and 0.38.1).
+  `sendOnStream()` saves each message to DO storage before sending; over 8 MB (`SQLITE_TOOBIG`) nothing
+  is sent, the request stays open and nothing is logged. A character outside Latin-1 doubles the size.
+  Seen in production with one week of InventoryIssue lines. `executeTool()` therefore replaces an answer
+  over `MAX_ANSWER_CHARS` with `answer_too_large`. Protocol 2026-07-28 stores nothing, but has the same limit.
+- **A tool call may take `MAX_CALL_MS` (100 s) in all**, because Claude gives up after about 120 s (seen
+  live). `executeTool()` puts `callSignal` on its copy of `AppEnv`, and `AcumaticaClient` passes it to every
+  request. Workers rejects an aborted fetch with a plain `Error` *copy* of the abort reason, so
+  `instanceof` fails: reads go through `limitedRead()`, which throws the signal's own `CallTimeoutError`.
+  A write must not: cut off while it was being sent, it is status 0 ("may have been saved"), while
+  `CallTimeoutError` means nothing was sent. Code that catches errors to degrade gracefully must rethrow
+  `CallTimeoutError` before it caches a partial result. A unit-test fake must reject with a plain `Error` too.
+  For anything but writers `executeTool()` also stops waiting when the time is up, whatever hangs (KV, a token
+  lookup, the slot queue). A writer must report itself how far it got, so there only token lookups and requests
+  to Acumatica are cut off.
 - **Cloudflare refuses a rollback past a Durable Object class change.** Adding or deleting a class
   (a new `migrations` entry) makes every earlier version unreachable by `wrangler rollback`. Ship a
   class change alone: one release that only adds the exported class, binding and migration, then

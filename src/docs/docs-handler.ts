@@ -246,7 +246,7 @@ function renderPage(slug: string, html: string): string {
     <nav>
       <div class="brand">
         <h1>MCP4Acumatica</h1>
-        <span>v0.62.3 &middot; 51 tools</span>
+        <span>v0.62.4 &middot; 51 tools</span>
       </div>
       ${renderNav(slug)}
       <div class="links">
