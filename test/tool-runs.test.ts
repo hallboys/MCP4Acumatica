@@ -55,6 +55,7 @@ async function runTool(name: string, args: Entry) {
       username: "jane",
       redactPatterns: undefined,
       redactSkip: undefined,
+      client: {},
       recordAudit: async (entries) => { audit.push(...entries); },
       onReauthRequired: async () => {},
     });

@@ -1,6 +1,6 @@
 # Plan: MCP 2.0 (protocol 2026-07-28)
 
-Status: **Stage 1 shipped in 0.58.0 and 0.59.0. Stage 2 ships in 0.60.0.** Approved through stage 4; stages 5 and 6
+Status: **Stage 1 shipped in 0.58.0 and 0.59.0, stage 2 in 0.60.0. Stage 3 ships in 0.61.0, switched off.** Approved through stage 4; stages 5 and 6
 wait for client evidence. Written 2026-12-26 against `agents` 0.38.1 and
 `@modelcontextprotocol/server` 2.6.0. The riskiest parts were prototyped locally (section 2).
 
@@ -107,7 +107,7 @@ Behind a new variable, `MCP_2026_ENABLED`, **off by default**. With it off, requ
 today's path, which gives an off switch that needs no code rollback.
 
 - Route with `isLegacyRequest()`; use `createMcpHandler(factory, { route: "/mcp", legacy: "reject" })`.
-- **User identity** comes from `getMcpAuthContext()`. Refuse the request if there is no username.
+- **User identity** comes from the OAuth props on the request's execution context. Refuse the request if there is no username.
 - **Settings.** `init()` runs once per session today; the factory runs on every request. Cache the KV
   settings and R2 index checks per isolate for about 60 s. Admin changes would then apply within
   about a minute rather than on the next session. `runWriter` keeps reading the write kill switch
@@ -122,6 +122,21 @@ today's path, which gives an off switch that needs no code rollback.
 - **Tool-list caching** starts at `ttlMs: 0`. Raise it only after checking that turning writes off
   hides the tools promptly.
 - Record the protocol version and client name in each audit entry. Stages 5 and 6 depend on it.
+
+**Built, and what the local run showed.** The real worker ran under `wrangler dev` with the real
+sign-in flow and a fake Acumatica:
+- Existing clients get identical replies with the switch on or off (123 replies, 118 audit entries
+  compared with the code before stage 2). The only change is the added client details in the audit.
+- The official SDK client negotiates 2026-07-28 with the switch on and falls back with it off.
+- 24 overlapping calls from two users on both paths at once: right user, right reply, one audit
+  entry each. A dead login, the rate limit, and a client that disconnects mid-call also behave.
+- Found on the way: this path runs in the Worker, so its console output reaches Logpush. Entries
+  that are both logged and audited now share an `entryId`, and logged parameters are scrubbed.
+- Difference to know about: the 2.0 handler refuses requests whose `Origin` is another website
+  (403). The session path accepts them. This matters only for clients that run inside a web page.
+
+**Still to test on the test worker:** real clients, a token refresh, the looser concurrency cap, and
+what Claude does when the switch is turned off again.
 
 **Done when:** each client in section 5 passes on the test worker, including a login, a token
 refresh, overlapping calls and a forced re-auth, followed by a quiet week in production.
@@ -165,7 +180,7 @@ stored objects must be checked on the test worker first.
 
 ## 5. Client test matrix
 
-| Client | 2.0 support | Before stage 3 reaches production |
+| Client | 2.0 support | Before it is switched on in production |
 |---|---|---|
 | Claude (web, desktop, mobile) | Yes; already tries it | Required |
 | Claude Code | Yes, including approval prompts | Required |

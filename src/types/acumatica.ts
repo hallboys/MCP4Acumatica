@@ -1,6 +1,8 @@
 // Copyright 2026 Hall Boys, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+
 /** Acumatica wraps every field value in an object */
 export interface StringValue {
   value: string | null;
@@ -1148,6 +1150,9 @@ export interface Env {
   REDACT_PATTERNS?: string;
   REDACT_SKIP?: string;
   ACUMATICA_WRITES_ENABLED?: string;
+  // MCP protocol 2026-07-28 — set to "true" to serve it beside the session
+  // path (src/mcp-2026.ts). Off by default.
+  MCP_2026_ENABLED?: string;
   // Per-user rate limits — runtime-overridable via config:rate_limit_* in KV
   ACUMATICA_MAX_CONCURRENT?: string;
   ACUMATICA_MAX_PER_MINUTE?: string;
@@ -1191,6 +1196,8 @@ export interface OAuthProviderHelpers {
     scope: string[];
     props: Record<string, unknown>;
   }): Promise<{ redirectTo: string }>;
+  listUserGrants: OAuthHelpers["listUserGrants"];
+  revokeGrant: OAuthHelpers["revokeGrant"];
 }
 
 /** Props attached to authenticated MCP sessions */

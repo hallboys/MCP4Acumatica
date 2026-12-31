@@ -5,6 +5,18 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.61.0] - 2026-12-30
+Supported MCP protocol versions: 2025-11-25 and earlier, as before. 2026-07-28 is optional and off by default.
+
+### Added
+- **Optional support for MCP protocol 2026-07-28 ("MCP 2.0"), off by default** (`MCP_2026_ENABLED`, stage 3 of `docs/mcp-2-plan.md`). When it is `"true"`, clients that speak the new version are served on the same `/mcp` address without a session (`src/mcp-2026.ts`); all other clients keep the session path. Same tools, redaction, audit trail and sign-in, with these differences: **write tools are not offered on the new path** until writes can be approved by a person, admin settings apply within about two minutes, the concurrency limit is counted per isolate rather than per session, and requests from a web page on another site are refused. Tried with claude.ai against a sandbox, not in production yet.
+- Audit entries record the client's protocol version, name and version (`protocolVersion`, `clientName`, `clientVersion`), as reported by the client.
+
+### Fixed
+- SSN- and card-shaped values are now removed from the live log lines (`acumatica_http_call`, `tool_error`) and from error messages in the audit trail, where Acumatica can repeat a filter. Before, only the tool parameters in the audit trail were cleaned.
+- The in-memory copy of the GI registry now expires after a minute, so `acumatica_clear_cache` also takes effect in other running instances. A user without access to the feed GIs no longer switches the GI gate off for other users of the same instance; a failed build is retried after 5 minutes.
+- A temporary R2 failure while reading a schema or documentation index is no longer remembered as "index not available".
+
 ## [0.60.0] - 2026-12-30
 ### Changed
 - Internal: tool definitions and the per-call wrapper (redaction, audit, rate-limit reply, re-authorization) moved out of `src/index.ts` into `src/tools/tool-catalog.ts`, `call-tool.ts` and `register-tools.ts`, so a second way of serving the tools can share them. This is stage 2 of `docs/mcp-2-plan.md`. Tool names, descriptions, arguments, annotations and replies are unchanged.

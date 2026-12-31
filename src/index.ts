@@ -6,13 +6,16 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Env, AppEnv, AuthProps } from "./types/acumatica";
 import { availableTools } from "./tools/tool-catalog";
-import { executeTool, type ToolSession } from "./tools/call-tool";
+import { describeClient, executeTool, type ToolSession } from "./tools/call-tool";
 import { registerTools } from "./tools/register-tools";
 import { writesEnabled } from "./tools/tool-annotations";
 import { writeLogsToR2 } from "./lib/logger";
 import { deliverAuditEntries } from "./lib/audit-delivery";
 import { getConfig } from "./lib/config";
+import { SERVER_INFO } from "./lib/server-info";
+import { withMcp2026 } from "./mcp-2026";
 import { buildAppEnv } from "./platform/cloudflare-app-env";
+import { revokeUserGrants } from "./auth/revoke-grants";
 import { AcumaticaAuthHandler } from "./auth/acumatica-auth-handler";
 
 // Re-exported so the Cloudflare runtime can find the DO classes named in
@@ -21,10 +24,7 @@ export { TokenManager } from "./token-manager";
 export { AuditLog } from "./audit-log";
 
 export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, AuthProps> {
-  server = new McpServer({
-    name: "mcp4acumatica",
-    version: "0.60.0",
-  });
+  server = new McpServer(SERVER_INFO);
 
   // agents 0.21.0 types `props` as optional (`props?: Props`), but on this
   // server every /mcp request passes OAuthProvider bearer validation first,
@@ -79,19 +79,23 @@ export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, A
     );
     registerTools(this.server, await availableTools(this.appEnv), {
       writesEnabled: writes,
-      run: (tool, args) => executeTool(tool, args, this.toolSession()),
+      run: (tool, args, protocolVersion) => executeTool(tool, args, this.toolSession(protocolVersion)),
     });
   }
 
   /** The caller and this session's logging and re-auth, for executeTool(). */
-  private toolSession(): ToolSession {
+  private toolSession(protocolVersion: unknown): ToolSession {
     return {
       env: this.appEnv,
       username: this.props.acumaticaUsername,
       redactPatterns: this.redactPatterns,
       redactSkip: this.redactSkip,
+      client: describeClient(protocolVersion, this.server.server.getClientVersion()),
       recordAudit: (entries) => this.bufferLogs(entries),
-      onReauthRequired: () => this.revokeUserGrantsForReauth(),
+      // `env.OAUTH_PROVIDER` is injected only on the Worker request path, not on
+      // the DO's env, so the helpers are rebuilt from the shared options.
+      onReauthRequired: () =>
+        revokeUserGrants(() => getOAuthApi(oauthProviderOptions, this.env), this.props.acumaticaUsername),
     };
   }
 
@@ -209,38 +213,6 @@ export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, A
     this.flushScheduled = false;
     await this.flushLogs();
   }
-
-  /**
-   * Revoke this user's MCP grant(s) so the next `/mcp` request fails bearer
-   * validation (401 + WWW-Authenticate) and the client silently re-runs OAuth.
-   * Called when the downstream Acumatica authorization is permanently dead.
-   *
-   * The grant's `userId` is the Acumatica username (see completeAuthorization
-   * in the auth handler), so we can find this user's grants without threading a
-   * grant ID through props. All of the user's grants share the one per-user
-   * Acumatica token — if it's dead it's dead for every client, so revoking all
-   * of them is correct; each re-auths independently on its next call.
-   *
-   * `env.OAUTH_PROVIDER` is injected only on the Worker request path, not on the
-   * DO's env, so we reconstruct the helpers from the shared provider options.
-   */
-  private async revokeUserGrantsForReauth(): Promise<void> {
-    const username = this.props.acumaticaUsername;
-    if (!username) return;
-    try {
-      const api = getOAuthApi(oauthProviderOptions, this.env);
-      let cursor: string | undefined;
-      do {
-        const page = await api.listUserGrants(username, cursor ? { cursor } : undefined);
-        await Promise.allSettled(page.items.map((g) => api.revokeGrant(g.id, username)));
-        cursor = page.cursor;
-      } while (cursor);
-    } catch (err) {
-      // Revocation is best-effort — if it fails the user falls back to the
-      // existing "please reconnect" behavior rather than silent re-auth.
-      console.error("Failed to revoke MCP grant for re-auth:", err instanceof Error ? err.message : err);
-    }
-  }
 }
 
 // The OAuthProvider wraps the entire worker.
@@ -253,7 +225,11 @@ export class AcumaticaMcpServer extends McpAgent<Env, Record<string, unknown>, A
 // generic, so we cast to the interface OAuthProvider wants. Replacing the
 // previous `as any` keeps the rest of the type-check honest.
 type ExportedHandlerWithFetch<E> = ExportedHandler<E> & Required<Pick<ExportedHandler<E>, "fetch">>;
-const mcpApiHandler = AcumaticaMcpServer.serve("/mcp") as unknown as ExportedHandlerWithFetch<Env>;
+const sessionHandler = AcumaticaMcpServer.serve("/mcp") as unknown as ExportedHandlerWithFetch<Env>;
+
+// Clients speaking protocol 2026-07-28 are served without a session, but only
+// while MCP_2026_ENABLED is on; everything else goes to the session path.
+const mcpApiHandler = withMcp2026(sessionHandler);
 
 // Shared between the live provider and the DO's grant-revocation path
 // (getOAuthApi reconstructs the helpers from these same options).

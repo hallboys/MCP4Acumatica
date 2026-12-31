@@ -17,6 +17,7 @@ Each user authenticates with their own Acumatica credentials. Their Acumatica ro
 - **Rate limiting** -- 3 concurrent requests and 40 requests/minute per user by default, both adjustable from the admin console. A request that finds all slots busy waits briefly for one instead of failing outright, and a rejection returns a structured `{ error: "rate_limited", retryAfterSeconds, actionRequired }` envelope telling the AI exactly how long to wait rather than to retry in a loop
 - **Pagination refusal** -- list/query tools return a structured `{ truncated, paginationSupported: false, actionRequired }` envelope when results hit the record cap, instructing the AI to ask the user for a narrower filter rather than calling the tool again
 - **Structured audit logging** -- all tool invocations, auth events, and field redactions are logged
+- **MCP protocol versions** -- 2025-11-25 and earlier by default. 2026-07-28 ("MCP 2.0") is optional and off by default: set `MCP_2026_ENABLED` to `"true"` in `wrangler.jsonc` and redeploy. Write tools are not offered on it yet
 - **Admin console** -- web-based admin interface at `/docs/admin` for viewing logs and managing runtime settings without redeploying
 - **Long-term log retention** -- R2-backed log storage via Cloudflare Logpush with searchable log viewer
 

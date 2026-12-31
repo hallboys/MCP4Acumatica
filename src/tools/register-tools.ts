@@ -17,7 +17,12 @@ export function registerTools(
   tools: readonly ToolDefinition[],
   options: {
     writesEnabled: boolean;
-    run: (tool: ToolDefinition, args: Record<string, unknown>) => Promise<ToolCallResult>;
+    run: (
+      tool: ToolDefinition,
+      args: Record<string, unknown>,
+      /** From the request's MCP-Protocol-Version header. */
+      protocolVersion: unknown
+    ) => Promise<ToolCallResult>;
   }
 ): void {
   for (const tool of tools) {
@@ -29,7 +34,8 @@ export function registerTools(
         inputSchema: tool.inputSchema,
         annotations: tool.annotations,
       },
-      (args) => options.run(tool, args as Record<string, unknown>)
+      (args, extra) =>
+        options.run(tool, args as Record<string, unknown>, extra.requestInfo?.headers["mcp-protocol-version"])
     );
     if (tool.isWriter && !options.writesEnabled) registered.disable();
   }

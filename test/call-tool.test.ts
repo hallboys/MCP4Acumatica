@@ -20,6 +20,7 @@ async function call(run: Run, extra: Entry = {}, args: Entry = { id: "1" }, sess
     username: "jane",
     redactPatterns: undefined,
     redactSkip: undefined,
+    client: {},
     recordAudit: async (e) => { audit.push(...e); events.push("audit"); },
     onReauthRequired: async () => { events.push("reauth"); },
     ...session,
