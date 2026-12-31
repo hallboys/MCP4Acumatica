@@ -5,6 +5,18 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.62.3] - 2026-12-31
+Supported MCP protocol versions: 2025-11-25 and earlier by default. 2026-07-28 is optional and off by default.
+
+### Fixed
+- **A sign-in no longer fails when the browser opens the return page twice.** The browser sometimes drops the first `/callback` request and opens it again. The first request had already used up the one-time state and code, so the second ended in "Invalid or expired state". The server now starts the Acumatica login over (at most twice), which normally needs no input because the user is still signed in there. The old state and code are still not accepted again.
+- **Links on the documentation site work.** Links between pages led to `/docs/<name>.md` (404), links to a section did nothing because headings had no IDs, and links to files outside the site were broken. `/docs/`, other addresses with a slash at the end, and the old `.md` addresses now lead to the right page.
+- The README named Node.js 18 as the minimum. Wrangler needs 22.19 or later.
+- `setup.sh` can create the KV namespace and R2 buckets on a fresh install again. Wrangler refused every command because of the empty IDs in the template `wrangler.jsonc`, and the script stopped without a message. Its check for a wrangler login now also notices when you are not logged in.
+
+### Changed
+- Wrangler 4.177 and an override for `ws` clear all `npm audit` findings. They concern development tools only, not the deployed server.
+
 ## [0.62.2] - 2026-12-31
 Supported MCP protocol versions: 2025-11-25 and earlier by default. 2026-07-28 is optional and off by default.
 

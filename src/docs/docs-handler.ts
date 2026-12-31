@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Hono } from "hono";
-import { marked } from "marked";
+import { trimTrailingSlash } from "hono/trailing-slash";
 import type { Env } from "../types/acumatica";
 import { adminApp } from "../admin/admin-handler";
+import { renderMarkdown } from "./render-markdown";
 
 // Import markdown files as text modules (wrangler Text rule)
 import readmeContent from "../../README.md";
@@ -23,26 +24,32 @@ interface DocPage {
   slug: string;
   title: string;
   content: string;
+  /** Path of the file in the repository; links in it are relative to this. */
+  source: string;
 }
 
 const pages: DocPage[] = [
-  { slug: "", title: "Overview", content: readmeContent },
-  { slug: "tool-reference", title: "Tool Reference", content: toolRefContent },
-  { slug: "example-prompts", title: "Example Prompts", content: examplePromptsContent },
-  { slug: "odata-filtering", title: "OData Filtering", content: odataContent },
-  { slug: "generic-inquiries", title: "Generic Inquiries", content: genericInquiriesContent },
-  { slug: "schema-discovery", title: "Schema Knowledge", content: schemaDiscoveryContent },
-  { slug: "documentation-tools", title: "Documentation Tools", content: documentationToolsContent },
-  { slug: "architecture", title: "Architecture", content: architectureContent },
-  { slug: "self-hosting-guide", title: "Self-Hosting", content: selfHostingContent },
-  { slug: "upgrading-acumatica", title: "Upgrading Acumatica", content: upgradingContent },
-  { slug: "changelog", title: "Changelog", content: changelogContent },
+  { slug: "", title: "Overview", content: readmeContent, source: "README.md" },
+  { slug: "tool-reference", title: "Tool Reference", content: toolRefContent, source: "docs/tool-reference.md" },
+  { slug: "example-prompts", title: "Example Prompts", content: examplePromptsContent, source: "docs/example-prompts.md" },
+  { slug: "odata-filtering", title: "OData Filtering", content: odataContent, source: "docs/odata-filtering.md" },
+  { slug: "generic-inquiries", title: "Generic Inquiries", content: genericInquiriesContent, source: "docs/generic-inquiries.md" },
+  { slug: "schema-discovery", title: "Schema Knowledge", content: schemaDiscoveryContent, source: "docs/schema-discovery.md" },
+  { slug: "documentation-tools", title: "Documentation Tools", content: documentationToolsContent, source: "docs/documentation-tools.md" },
+  { slug: "architecture", title: "Architecture", content: architectureContent, source: "docs/architecture.md" },
+  { slug: "self-hosting-guide", title: "Self-Hosting", content: selfHostingContent, source: "docs/self-hosting-guide.md" },
+  { slug: "upgrading-acumatica", title: "Upgrading Acumatica", content: upgradingContent, source: "docs/upgrading-acumatica.md" },
+  { slug: "changelog", title: "Changelog", content: changelogContent, source: "CHANGELOG.md" },
 ];
+
+const pageUrl = (slug: string): string => (slug === "" ? "/docs" : `/docs/${slug}`);
+
+const pageUrls = new Map(pages.map((p) => [p.source, pageUrl(p.slug)]));
 
 function renderNav(activeSlug: string): string {
   return pages
     .map((p) => {
-      const href = p.slug === "" ? "/docs" : `/docs/${p.slug}`;
+      const href = pageUrl(p.slug);
       const active = p.slug === activeSlug ? ' class="active"' : "";
       return `<a href="${href}"${active}>${p.title}</a>`;
     })
@@ -239,7 +246,7 @@ function renderPage(slug: string, html: string): string {
     <nav>
       <div class="brand">
         <h1>MCP4Acumatica</h1>
-        <span>v0.62.2 &middot; 51 tools</span>
+        <span>v0.62.3 &middot; 51 tools</span>
       </div>
       ${renderNav(slug)}
       <div class="links">
@@ -283,11 +290,11 @@ docsApp.use("*", async (c, next) => {
   c.header("Referrer-Policy", "strict-origin-when-cross-origin");
 });
 
+// /docs/ and /docs/tool-reference/ lead to the address without the slash
+docsApp.use("*", trimTrailingSlash());
+
 // Landing page — render README
-docsApp.get("/", (c) => {
-  const html = marked.parse(readmeContent) as string;
-  return c.html(renderPage("", html));
-});
+docsApp.get("/", (c) => c.html(renderPage("", renderMarkdown(readmeContent, "README.md", pageUrls))));
 
 // Admin console (mounted before /:slug catch-all)
 docsApp.route("/admin", adminApp);
@@ -297,10 +304,12 @@ docsApp.get("/:slug", (c) => {
   const slug = c.req.param("slug");
   const page = pages.find((p) => p.slug === slug);
   if (!page) {
+    // Pages used to link to each other as /docs/<name>.md
+    const moved = pageUrls.get(`docs/${slug}`);
+    if (moved) return c.redirect(moved, 301);
     return c.html(renderPage("", "<h1>Not Found</h1><p>The requested page does not exist.</p>"), 404);
   }
-  const html = marked.parse(page.content) as string;
-  return c.html(renderPage(slug, html));
+  return c.html(renderPage(slug, renderMarkdown(page.content, page.source, pageUrls)));
 });
 
 export { docsApp };

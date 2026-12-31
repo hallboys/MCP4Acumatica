@@ -12,7 +12,7 @@ round-trip to Acumatica:
 
 They register only when the documentation index is present in the
 `INDEX_STORE` R2 bucket (same conditional-registration model as the
-[schema-knowledge tools](/docs/schema-discovery)). A deployment without the
+[schema-knowledge tools](schema-discovery.md)). A deployment without the
 index simply doesn't advertise them.
 
 ## Why these exist
@@ -122,7 +122,7 @@ the corpus is ~40 MB and must never be held in worker memory wholesale. See
 
 The index describes one release's documentation. When your instance moves to
 a new Acumatica release, re-download that release's markdown set, rebuild,
-and re-upload — see [Upgrading Acumatica](/docs/upgrading-acumatica). Known
+and re-upload — see [Upgrading Acumatica](upgrading-acumatica.md). Known
 quirk of the 2025 R2 download: the guide title pages read "2025 R1" (the
 release notes are genuinely R2); the ingestion strips title-page headings, so
 this only matters for provenance.

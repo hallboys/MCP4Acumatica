@@ -1,6 +1,6 @@
 # MCP4Acumatica -- Tool Reference
 
-Complete specification for all 51 tools available in the MCP4Acumatica (v0.62.2).
+Complete specification for all 51 tools available in the MCP4Acumatica (v0.62.3).
 
 > **Tool annotations (0.53.0).** Every tool carries MCP annotations and a human-readable `title`.
 > All tools are `readOnlyHint: true` except the write tools (`readOnlyHint: false`,
@@ -212,7 +212,7 @@ Update an existing customer's address:
 
 Offline schema discovery for building integrations and customizations — answered from an
 index built from your instance's own `swagger.json`, with no record query. See
-[Schema Knowledge](schema-discovery) for how the index is built. The three index-backed
+[Schema Knowledge](schema-discovery.md) for how the index is built. The three index-backed
 tools appear only when the schema index is present; `acumatica_explain_gi_xml` is always
 available.
 
@@ -272,7 +272,7 @@ aid that parses the XML you provide — it does not query Acumatica.
 Search + retrieval over the **official Acumatica documentation** (user guides,
 form/screen reference, release notes) for your instance's release — answered from an
 index the operator builds from their own licensed documentation download, with no
-tenant data access. See [Documentation Tools](documentation-tools) for setup. Both
+tenant data access. See [Documentation Tools](documentation-tools.md) for setup. Both
 tools appear only when the documentation index is present, and their output bypasses
 sensitive-field redaction (vendor documentation, not tenant records).
 
