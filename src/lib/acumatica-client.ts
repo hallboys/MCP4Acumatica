@@ -6,7 +6,7 @@ import { getAcumaticaTokenForUser } from "../auth/acumatica-oauth";
 import { withRateLimit } from "./rate-limiter";
 import { logHttpCall, logError } from "./logger";
 import { parseAcumaticaJson } from "./response-parse";
-import { acumaticaFetch, checkAcumaticaTarget } from "./acumatica-target";
+import { AcumaticaTargetError, acumaticaFetch, checkAcumaticaTarget } from "./acumatica-target";
 export { wrapFields, unwrapFields } from "./field-transforms";
 
 const ERROR_BODY_MAX_CHARS = 400;
@@ -21,6 +21,28 @@ function trimForError(s: string): string {
   const collapsed = s.replace(/\s+/g, " ").trim();
   if (collapsed.length <= ERROR_BODY_MAX_CHARS) return collapsed;
   return collapsed.slice(0, ERROR_BODY_MAX_CHARS) + "… [truncated]";
+}
+
+/**
+ * What an error reply to a write says went wrong, without the record it may
+ * repeat: `message`, and any `error` beside a field (`{ value, error }`).
+ */
+function writeErrorReasons(body: string): string {
+  const found: string[] = [];
+  const walk = (node: unknown, path: string) => {
+    if (node === null || typeof node !== "object") return;
+    for (const [key, value] of Object.entries(node)) {
+      const isReason = key === "error" || (path === "" && (key === "message" || key === "exceptionMessage"));
+      if (isReason && typeof value === "string") found.push(path ? `${path}: ${value}` : value);
+      else walk(value, path ? `${path}.${key}` : key);
+    }
+  };
+  try {
+    walk(JSON.parse(body), "");
+  } catch {
+    // Not JSON: nothing safe to quote.
+  }
+  return found.join("; ") || "Acumatica gave no reason.";
 }
 
 /**
@@ -47,6 +69,22 @@ export class AcumaticaApiError extends Error {
     this.name = "AcumaticaApiError";
     this.statusCode = statusCode;
     this.body = body;
+  }
+}
+
+/**
+ * Whether an error reply means "there is no such record". For an unknown key
+ * Acumatica answers 500 with this one exception text, not always 404. Any
+ * other 500 says nothing about the record.
+ */
+export function isRecordMissing(statusCode: number, body: string): boolean {
+  if (statusCode === 404) return true;
+  if (statusCode !== 500) return false;
+  try {
+    const reason: unknown = JSON.parse(body)?.exceptionMessage;
+    return typeof reason === "string" && /^no entity satisfies the condition\.?$/i.test(reason.trim());
+  } catch {
+    return false;
   }
 }
 
@@ -250,20 +288,22 @@ export class AcumaticaClient {
     toolName: string,
     requestBody: Record<string, unknown>,
     params: Record<string, unknown> = {},
-    query: Record<string, string> = {}
+    query: Record<string, string> = {},
+    /** Removes sensitive values from an error text before it is logged or returned. */
+    hide: (text: string) => string = (text) => text
   ): Promise<T> {
     return this.limited(async () => {
       const start = Date.now();
       const url = this.buildUrl(path, query);
 
       let token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-      let response = await this.doWrite(url, token, "PUT", requestBody);
+      let response = await this.doWrite(toolName, url, token, "PUT", requestBody);
 
       // Retry once on 401 (token may have just expired). Safe even for keyless
       // create: a 401 is an auth rejection before any write, so no double-create.
       if (response.status === 401) {
         token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-        response = await this.doWrite(url, token, "PUT", requestBody);
+        response = await this.doWrite(toolName, url, token, "PUT", requestBody);
       }
 
       const durationMs = Date.now() - start;
@@ -280,15 +320,18 @@ export class AcumaticaClient {
       });
 
       if (!response.ok) {
-        const errorBody = await response.text();
-        const message = this.friendlyError(response.status, errorBody, path);
+        const errorBody = await this.sent(toolName, () => response.text());
+        const message = [401, 403, 404, 429].includes(response.status)
+          ? this.friendlyError(response.status, errorBody, path)
+          : `${response.status >= 500 ? "Acumatica internal error" : "Validation error"}: ` +
+            trimForError(hide(writeErrorReasons(errorBody)));
         logError(toolName, message);
         throw new AcumaticaApiError(response.status, errorBody, message);
       }
 
       const parsed = parseAcumaticaJson<T>(
         response.status,
-        await response.text(),
+        await this.sent(toolName, () => response.text()),
         endpoint,
         "write"
       );
@@ -314,13 +357,28 @@ export class AcumaticaClient {
     });
   }
 
+  /**
+   * A connection that breaks during a write leaves its result unknown. Reported
+   * as status 0, to tell it from an error raised before anything was sent.
+   */
+  private async sent<T>(toolName: string, step: () => Promise<T>): Promise<T> {
+    try {
+      return await step();
+    } catch (error) {
+      if (error instanceof AcumaticaTargetError) throw error;
+      logError(toolName, error);
+      throw new AcumaticaApiError(0, "", "The connection to Acumatica broke during the write.");
+    }
+  }
+
   private async doWrite(
+    toolName: string,
     url: string,
     token: string,
     method: "PUT" | "POST",
     body: unknown
   ): Promise<Response> {
-    return acumaticaFetch(this.env, url, {
+    return this.sent(toolName, () => acumaticaFetch(this.env, url, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -328,7 +386,7 @@ export class AcumaticaClient {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
-    });
+    }));
   }
 
   private friendlyError(status: number, body: string, path: string): string {
@@ -338,6 +396,7 @@ export class AcumaticaClient {
     // of the response to be useful without piping arbitrary user-supplied
     // content back to the model through the error channel.
     const safe = (s: string) => trimForError(s);
+    if (isRecordMissing(status, body)) status = 404;
     switch (status) {
       case 400: {
         try {

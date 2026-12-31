@@ -111,7 +111,9 @@ A second Durable Object, **`TokenManager`** (binding `TOKEN_MANAGER`), owns each
 
 A third Durable Object, **`AuditLog`** (binding `AUDIT_LOG`, optional), buffers each user's audit entries, also keyed by `idFromName(username)`. A tool call hands over its entries and waits until they are in the object's own storage; an alarm then writes them to R2 in batches, about 15 seconds after the first pending entry. An entry is deleted only after its R2 write succeeded, a repeated write reuses the same file name, and a failed write is retried every 30 seconds for as long as the outage lasts. If the binding is missing, or the object fails or takes longer than 2.5 seconds, the session object buffers the entries itself. A late save can then leave two copies, which share an `entryId`; the log viewer shows them once. The logic is in `src/lib/audit-buffer.ts` and `src/lib/audit-delivery.ts`, which have no Cloudflare imports.
 
-**MCP 2026-07-28 (optional, off by default).** With `MCP_2026_ENABLED` set to `"true"`, requests that use protocol version 2026-07-28 are served by `src/mcp-2026.ts` instead of the session object. Each request gets its own server instance and no session is kept. Tools, redaction, audit and sign-in are shared with the session path. Differences: write tools are not offered, admin settings are re-read at most once a minute, the concurrency limit counts per Worker isolate, and browser requests from another website are refused. Clients using older protocol versions are unaffected. See `docs/mcp-2-plan.md`.
+**MCP 2026-07-28 (optional, off by default).** With `MCP_2026_ENABLED` set to `"true"`, requests that use protocol version 2026-07-28 are served by `src/mcp-2026.ts` instead of the session object. Each request gets its own server instance and no session is kept. Tools, redaction, audit and sign-in are shared with the session path. Differences: a person can approve writes, admin settings are re-read at most once a minute, the concurrency limit counts per Worker isolate, and browser requests from another website are refused. Clients using older protocol versions are unaffected. See `docs/mcp-2-plan.md`.
+
+**Approving a write.** The model cannot approve its own writes. On the 2026-07-28 path, `runWriter()` reads the current record and returns a question instead of writing; the reply also carries a state signed with a key derived from `COOKIE_ENCRYPTION_KEY`, holding a one-time id, the tool name, a hash of the payload and a keyed hash of the question (never field values), bound to the user and valid for five minutes. The client asks the person and repeats the call with the answer and the state. Before writing, the server reads the record again and refuses if the question would now be different. It then asks `AuditLog` to mark the id as used and store the `approved` entry in one step, so simultaneous repeats write once and no write happens without a record of its approval. Clients that cannot show a form, the session path, and deployments without `AUDIT_LOG` get a preview only. The server cannot verify that the client really asked someone. Code: `src/tools/write-approval.ts` (rules, no SDK), `src/mcp-2026-approval.ts` (protocol side).
 
 ### 4. AcumaticaClient
 
@@ -294,7 +296,7 @@ All tool invocations and security events are logged as structured JSON via `cons
 | `auth_event` | `login_success`, `login_denied`, `consent_accepted` | eventType, username, reason (if denied) |
 | `field_redaction` | When sensitive fields are redacted from a response | tool, username, redactedFields, redactedCount |
 | `rate_limit_hit` | When a per-user rate limit rejects a request | tool, username, limit, limitValue, retryAfterSeconds, waitedMs |
-| `write_mutation` | Every write attempt, including dry-run previews | tool, username, entity, recordKey, fields, dryRun |
+| `write_mutation` | Every step of a write: preview, asked, approved, declined, rejected, written, failed | tool, username, entity, recordKey, fields, dryRun, outcome, approvalId, reason |
 
 ### Rate Limiting
 
@@ -487,6 +489,7 @@ src/
 ├── index.ts                       # Entry point: OAuthProvider + McpAgent DO; re-exports TokenManager, AuditLog
 ├── token-manager.ts               # TokenManager DO — per-user token-refresh serializer
 ├── mcp-2026.ts                    # MCP protocol 2026-07-28 path (no session, off by default)
+├── mcp-2026-approval.ts           # Asking a person to approve a write, over that protocol
 ├── audit-log.ts                   # AuditLog DO — per-user audit log buffer → R2
 ├── admin/
 │   └── admin-handler.ts           # Admin console: auth, settings, log viewer, preflight

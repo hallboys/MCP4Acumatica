@@ -11,8 +11,10 @@ import { getConfig, resolveRateLimits } from "./lib/config";
 import { writeLogsToR2 } from "./lib/logger";
 import { DEFAULT_RATE_LIMITS, type RateLimitConfig } from "./lib/rate-limiter";
 import { SERVER_INFO } from "./lib/server-info";
+import { approvalChannel, askForApproval, canShowForm } from "./mcp-2026-approval";
 import { buildAppEnv } from "./platform/cloudflare-app-env";
 import { describeClient, executeTool, type ToolSession } from "./tools/call-tool";
+import { writesEnabled } from "./tools/tool-annotations";
 import { TOOLS, availableTools, type ToolDefinition } from "./tools/tool-catalog";
 
 /**
@@ -105,7 +107,8 @@ async function getSettings(env: Env): Promise<Settings> {
         throw error;
       }),
   };
-  const [redactPatterns, redactSkip, rateLimits, tools] = await Promise.all([
+  const [writes, redactPatterns, redactSkip, rateLimits, tools] = await Promise.all([
+    getConfig(store, "writes_enabled", appEnv.ACUMATICA_WRITES_ENABLED),
     getConfig(store, "redact_patterns", appEnv.REDACT_PATTERNS),
     getConfig(store, "redact_skip", appEnv.REDACT_SKIP),
     resolveRateLimits(store, appEnv),
@@ -115,9 +118,9 @@ async function getSettings(env: Env): Promise<Settings> {
     redactPatterns,
     redactSkip,
     rateLimits,
-    // Write tools stay off this path until a person can approve each write
-    // (stage 4 of docs/mcp-2-plan.md), even when writes are enabled.
-    tools: tools.filter((tool) => !tool.isWriter),
+    // Only decides whether they are listed: runWriter() reads the switch on
+    // every call, so turning writes off does not wait for this copy.
+    tools: tools.filter((tool) => writesEnabled(writes) || !tool.isWriter),
   };
 
   if (configFailed || indexFailed) {
@@ -131,13 +134,16 @@ async function getSettings(env: Env): Promise<Settings> {
 
 const inputSchemas = new Map(TOOLS.map((tool) => [tool.name, z.object(tool.inputSchema)]));
 
-type SessionWithoutClient = Omit<ToolSession, "client">;
+type SessionWithoutClient = Omit<ToolSession, "client" | "approval">;
 
 function buildServer(
   tools: readonly ToolDefinition[],
   session: SessionWithoutClient,
+  bindings: Env,
   ctx: Pick<ExecutionContext, "waitUntil">
 ): McpServer {
+  const { username } = session;
+  const { AUDIT_LOG, COOKIE_ENCRYPTION_KEY } = bindings;
   // `listChanged: false`: there is no session to push a changed list to.
   const server = new McpServer(SERVER_INFO, { capabilities: { tools: { listChanged: false } } });
   for (const tool of tools) {
@@ -149,19 +155,27 @@ function buildServer(
         inputSchema: inputSchemas.get(tool.name)!,
         annotations: tool.annotations,
       },
-      (args, call) => {
+      async (args, call) => {
         const envelope = (call.mcpReq.envelope ?? {}) as Record<string, unknown>;
+        // Without AUDIT_LOG an approval can be neither recorded nor limited to
+        // one use, so writes stay previews.
+        const approval =
+          tool.isWriter && AUDIT_LOG && canShowForm(envelope["io.modelcontextprotocol/clientCapabilities"])
+            ? approvalChannel({ AUDIT_LOG, COOKIE_ENCRYPTION_KEY }, username, call)
+            : undefined;
         const result = executeTool(tool, args as Record<string, unknown>, {
           ...session,
           client: describeClient(
             envelope["io.modelcontextprotocol/protocolVersion"],
             envelope["io.modelcontextprotocol/clientInfo"]
           ),
+          approval,
         });
         // If the client disconnects, Workers may cancel the request. Without
         // this, a call that already reached Acumatica could go unlogged.
         ctx.waitUntil(result);
-        return result;
+        const { content, approvalRequest } = await result;
+        return approvalRequest ? askForApproval(approvalRequest, bindings, username, call) : { content };
       }
     );
   }
@@ -213,7 +227,7 @@ export async function handleMcp2026(
       onReauthRequired: () => revokeUserGrants(() => env.OAUTH_PROVIDER, username),
     };
 
-    const handler = createMcpHandler(() => buildServer(settings.tools, session, ctx), {
+    const handler = createMcpHandler(() => buildServer(settings.tools, session, env, ctx), {
       route: ROUTE,
       legacy: "reject",
       // `allowedOriginHostnames` is left out on purpose: web pages on other

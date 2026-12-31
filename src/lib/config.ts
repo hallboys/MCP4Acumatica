@@ -140,7 +140,7 @@ export const CONFIG_KEYS: readonly ConfigKeyDef[] = [
     key: "writes_enabled",
     envVar: "ACUMATICA_WRITES_ENABLED",
     label: "Enable Write Tools",
-    description: "Set to 'true' to enable mutating tools (Customer create/update). Off by default. Changes take effect when the next DO instance starts.",
+    description: "Set to 'true' to enable mutating tools (Customer create/update). Off by default. A person still has to approve each write in their client; clients that cannot ask get a preview only. Turning this off stops writes within about a minute; the tool list updates with the next session.",
     defaultValue: "false",
     validate: (value: string) => {
       const v = value.trim().toLowerCase();

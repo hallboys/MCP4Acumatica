@@ -15,6 +15,9 @@ import { AuditBuffer } from "./lib/audit-buffer";
  * DurableObject it owns its alarm; the rule against raw `setAlarm()` applies
  * only to classes extending McpAgent, whose base class owns that slot.
  *
+ * It also remembers which write approvals were used, because it is the one
+ * place per user that is both strongly consistent and part of the audit trail.
+ *
  * Keep this class exported even in a release that does not call it: an older
  * version may have left entries whose alarm still has to fire.
  */
@@ -37,6 +40,14 @@ export class AuditLog extends DurableObject<Env> {
   /** Resolves once the entries are in durable storage. */
   async append(entries: Record<string, unknown>[]): Promise<void> {
     await this.buffer.append(entries);
+  }
+
+  /**
+   * Use up a write approval and store its audit entry, together. False means
+   * the approval was used before. A write may go ahead only after true.
+   */
+  async settleApproval(id: string, entries: Record<string, unknown>[]): Promise<boolean> {
+    return this.buffer.appendOnce(id, entries);
   }
 
   async alarm(): Promise<void> {

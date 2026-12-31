@@ -1,6 +1,6 @@
 # MCP4Acumatica -- Tool Reference
 
-Complete specification for all 51 tools available in the MCP4Acumatica (v0.61.0).
+Complete specification for all 51 tools available in the MCP4Acumatica (v0.62.0).
 
 > **Tool annotations (0.53.0).** Every tool carries MCP annotations and a human-readable `title`.
 > All tools are `readOnlyHint: true` except the write tools (`readOnlyHint: false`,
@@ -154,12 +154,18 @@ Clear cached metadata (entity schemas, GI lists, GI field schemas). Use when Acu
 
 ## Write Tools
 
-Write tools mutate Acumatica data. They are **disabled by default** and must be explicitly enabled by an administrator at `/docs/admin/settings` (toggle "Enable Write Tools"). While disabled, write tools are **hidden from `tools/list`** (since 0.53.0), so clients don't see them at all; the server also refuses any call to one. Enabling takes effect on the next MCP session (the tool list is built once per session), and clients that cache the tool list may need a disconnect/reconnect. All write tools use a **two-phase confirmation** pattern to prevent accidental mutations:
+Write tools mutate Acumatica data. They are **disabled by default** and must be explicitly enabled by an administrator at `/docs/admin/settings` (toggle "Enable Write Tools"). While disabled, write tools are **hidden from `tools/list`** (since 0.53.0), so clients don't see them at all; the server also refuses any call to one. Enabling takes effect on the next MCP session (the tool list is built once per session), and clients that cache the tool list may need a disconnect/reconnect.
 
-1. Call the tool **without** `confirm` (or with any value other than `'true'`) to get a dry-run preview. The preview shows exactly what would be written in Acumatica's `{value: X}` wire format -- no data is changed.
-2. Call again with `confirm: 'true'` to commit the change.
+**A person approves every write.** The model cannot approve its own:
 
-Every mutation attempt (dry-run and committed) is logged to the R2 audit trail with the redacted payload, entity, record key, and `dryRun` flag. The log appears in the admin console under `/docs/admin`.
+1. The model calls the tool. The server reads the current record and asks the client to show the person what would change, for example `1 change: 1) Status: "Active" → "Inactive".` Changes are counted and numbered, because some clients show the question as one paragraph; values that stay the same are listed after them. Nothing is written yet. If the billing or shipping contact is the same record as the main contact, or their address equals the main one, the question says that they change (or may change) too, and it says so when it cannot tell. It also names what is not checked: a vendor record of the same company and other locations.
+2. The person ticks **Yes, write this to Acumatica** and submits, or declines.
+3. The server reads the record again. If it changed since the person was asked, nothing is written and they have to be asked again.
+4. Only then does the server write, once. An approval is valid for five minutes, for the same user and exactly the values shown. If the write fails, the person has to be asked again.
+
+Asking needs all of these: a client that supports MCP protocol 2026-07-28 and can show forms ("elicitation"), `MCP_2026_ENABLED` set to `"true"` on the server, and the `AUDIT_LOG` binding. **Otherwise the tool returns a preview and never writes.** The server relies on the client to really ask the person; it cannot check that itself.
+
+Every step is logged to the audit trail as a `write_mutation` entry with the redacted payload and an `outcome`: `preview`, `asked`, `approved`, `declined`, `rejected` (the approval was altered, expired or already used, or the record changed), `written` or `failed`. `reason` gives the detail: a `failed` write was `not_sent`, `refused` by Acumatica, or `unknown`, which means the record may have been saved. The steps of one write share an `approvalId`. The log appears in the admin console under `/docs/admin`.
 
 ### `acumatica_create_or_update_customer`
 
@@ -168,11 +174,14 @@ Create a new Customer or update an existing one. Uses PUT-as-upsert: if `Custome
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `payload` | string | Yes | JSON object with fields to create or update. Only the allowed fields listed below are accepted -- any others are rejected before anything is sent to Acumatica. |
-| `confirm` | string | No | Pass `'true'` to commit the change. Omit (or pass any other value) to preview exactly what would be written without making any change. |
 
-**Allowed top-level fields:** `CustomerID`, `CustomerName`, `CustomerClass`, `Status`, `Email`, `Phone1`, `MainContact`
+**Allowed fields:**
 
-`MainContact` accepts a nested object whose inner fields are themselves allowlisted: `Email`, `Phone1`, `Address1`, `Address2`, `City`, `State`, `PostalCode`, `Country`. Any other nested field is rejected before anything is sent to Acumatica.
+- Top level: `CustomerID`, `CustomerName`, `CustomerClass`, `Status`, `Email`, `MainContact`
+- In `MainContact`: `Email`, `Phone1`, `Address`
+- In `MainContact.Address`: `AddressLine1`, `AddressLine2`, `City`, `State`, `PostalCode`, `Country`
+
+Anything else is rejected before anything is sent to Acumatica. So are values longer than 255 characters, redaction placeholders such as `[REDACTED]`, and a `CustomerID` containing any of `/ \ ? # %`.
 
 **Examples:**
 
@@ -186,9 +195,16 @@ Update an existing customer's status:
 { "CustomerID": "C000123", "Status": "Inactive" }
 ```
 
-**Returns (dry-run):** `{ dryRun: true, willWrite: <wrapped-payload>, target: "PUT Customer", note: "..." }`
+Update an existing customer's address:
+```json
+{ "CustomerID": "C000123", "MainContact": { "Address": { "AddressLine1": "1 Main St", "City": "Macon" } } }
+```
 
-**Returns (committed):** `{ action: "upsert", entity: "Customer", recordKey: "<CustomerID>", result: <unwrapped-response> }`
+**Returns (client cannot ask):** `{ dryRun: true, willWrite: <wrapped-payload>, target: "PUT Customer", note: "..." }`
+
+**Returns (declined):** `{ written: false, note: "..." }`
+
+**Returns (approved and written):** `{ action: "upsert", entity: "Customer", recordKey: "<CustomerID>", result: <unwrapped-response> }`, plus `warning` naming any field whose approved value is missing from Acumatica's reply. Phone numbers are compared without spaces and `( ) - . /`, because Acumatica returns `(555) 555-0100` as `555  555 0100`
 
 ---
 

@@ -16,6 +16,7 @@ mock.method(console, "error", (line: string) => { logged.push(line); });
 
 type Json = Record<string, any>;
 const VERSION = "2026-07-28";
+const WRITER = "acumatica_create_or_update_customer";
 const META = {
   "io.modelcontextprotocol/protocolVersion": VERSION,
   "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "9" },
@@ -160,28 +161,28 @@ test("when on, only 2026-07-28 requests to /mcp take this path, and bodies stay 
   assert.equal(await isMcp2026Request(new Request("https://mcp.example/sse", modern("tools/list")), env), false);
 });
 
-test("offers the same tools as the session path, minus the write tools", async () => {
-  // Writes are enabled here, and still must not appear.
-  const { send } = setup({ vars: { ACUMATICA_WRITES_ENABLED: "true" }, kv: { "config:writes_enabled": "true" } });
-  const reply = await send(modern("tools/list"));
-  const snapshot = JSON.parse(readFileSync(new URL("./snapshots/tools-list.json", import.meta.url), "utf8")) as Json;
-  const expected = ((snapshot.tools ?? snapshot) as Json[]).filter((t) => t.annotations.readOnlyHint || t.name === "acumatica_clear_cache");
+test("offers the same tools as the session path; write tools only while writes are on", async () => {
+  const snapshot = JSON.parse(readFileSync(new URL("./snapshots/tools-list.json", import.meta.url), "utf8")) as Json[];
   const pick = (t: Json) => ({
     name: t.name, title: t.title, description: t.description, annotations: t.annotations,
     properties: t.inputSchema.properties, required: t.inputSchema.required ?? [],
   });
-  assert.equal(expected.length, 50);
-  assert.deepEqual(reply.body.result.tools.map(pick), expected.map(pick));
-  assert.equal(reply.body.result.ttlMs, 0);
+  for (const writes of ["true", "false"]) {
+    const reply = await setup({ kv: { "config:writes_enabled": writes } }).send(modern("tools/list"));
+    const expected = snapshot.filter((t) => writes === "true" || t.name !== WRITER);
+    assert.equal(expected.length, writes === "true" ? 51 : 50);
+    assert.deepEqual(reply.body.result.tools.map(pick), expected.map(pick));
+    assert.equal(reply.body.result.ttlMs, 0);
+  }
 });
 
-test("a write tool cannot be called, even when writes are enabled", async () => {
-  const { send, audit } = setup({ kv: { "config:writes_enabled": "true" } });
+test("a write tool cannot be called while writes are off", async () => {
+  const { send, audit } = setup();
   const calls = mock.method(globalThis, "fetch", async () => Response.json({}));
   const reply = await send(
     modern("tools/call", {
-      name: "acumatica_create_or_update_customer",
-      arguments: { payload: '{"CustomerName":"X"}', confirm: "true" },
+      name: WRITER,
+      arguments: { payload: '{"CustomerName":"X"}' },
     })
   );
   calls.mock.restore();
@@ -293,7 +294,7 @@ test("if the audit object and R2 are both down, the call still works and the liv
 });
 
 test("every tool on this path is audited, so none bypasses the shared wrapper", async () => {
-  const { send, audit } = setup({ vars: { ACUMATICA_MAX_PER_MINUTE: "1000" } });
+  const { send, audit } = setup({ vars: { ACUMATICA_MAX_PER_MINUTE: "1000" }, kv: { "config:writes_enabled": "true" } });
   const tools = (await send(modern("tools/list"))).body.result.tools as Json[];
   await withAcumatica(async () => {
     for (const tool of tools) {

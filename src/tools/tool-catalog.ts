@@ -3,6 +3,8 @@
 
 import { z } from "zod";
 import type { AppEnv } from "../types/acumatica";
+import type { ToolClient } from "./call-tool";
+import type { ApprovalChannel } from "./write-approval";
 import { GETTER_TOOLS, paramsShape, runGetter } from "./getter-registry";
 import { WRITER_TOOLS, writerParamsShape, runWriter } from "./writer-registry";
 import { handleRunInquiry } from "./generic-inquiries";
@@ -40,6 +42,10 @@ export interface ToolContext {
   username: string;
   /** Add an entry (e.g. write_mutation) to this call's durable audit record. */
   audit: (entry: Record<string, unknown>) => void;
+  /** The calling client, for the audit record. */
+  client: ToolClient;
+  /** Present only when this client can ask a person to approve a write. */
+  approval?: ApprovalChannel;
 }
 
 export interface ToolDefinition {
@@ -98,8 +104,10 @@ const writerTools: ToolSpec[] = WRITER_TOOLS.map((spec) =>
     inputSchema: writerParamsShape(spec),
     // `audit` puts the write_mutation entry in the durable trail; logMutation()'s
     // console.log alone only reaches `wrangler tail`.
-    run: (args, { env, username, audit }) =>
-      runWriter(spec, env, username, { payload: args.payload ?? "", confirm: args.confirm }, audit),
+    run: (args, context) => runWriter(spec, args.payload ?? "", context),
+    // The write_mutation entry has the values, redacted by field name. The raw
+    // JSON text here could not be.
+    auditParams: ({ payload }) => ({ payloadLength: payload?.length ?? 0 }),
   })
 );
 

@@ -17,7 +17,7 @@ Each user authenticates with their own Acumatica credentials. Their Acumatica ro
 - **Rate limiting** -- 3 concurrent requests and 40 requests/minute per user by default, both adjustable from the admin console. A request that finds all slots busy waits briefly for one instead of failing outright, and a rejection returns a structured `{ error: "rate_limited", retryAfterSeconds, actionRequired }` envelope telling the AI exactly how long to wait rather than to retry in a loop
 - **Pagination refusal** -- list/query tools return a structured `{ truncated, paginationSupported: false, actionRequired }` envelope when results hit the record cap, instructing the AI to ask the user for a narrower filter rather than calling the tool again
 - **Structured audit logging** -- all tool invocations, auth events, and field redactions are logged
-- **MCP protocol versions** -- 2025-11-25 and earlier by default. 2026-07-28 ("MCP 2.0") is optional and off by default: set `MCP_2026_ENABLED` to `"true"` in `wrangler.jsonc` and redeploy. Write tools are not offered on it yet
+- **MCP protocol versions** -- 2025-11-25 and earlier by default. 2026-07-28 ("MCP 2.0") is optional and off by default: set `MCP_2026_ENABLED` to `"true"` in `wrangler.jsonc` and redeploy. Write tools can only save on 2026-07-28, after a person approves; on earlier versions they show a preview
 - **Admin console** -- web-based admin interface at `/docs/admin` for viewing logs and managing runtime settings without redeploying
 - **Long-term log retention** -- R2-backed log storage via Cloudflare Logpush with searchable log viewer
 
@@ -396,7 +396,7 @@ Microsoft's reference: [Set up custom federated connectors](https://learn.micros
 ### Write (disabled and hidden from clients by default; enable at `/docs/admin/settings`)
 | Tool | Description |
 |------|-------------|
-| `acumatica_create_or_update_customer` | Create or update a Customer via PUT-as-upsert, with dry-run preview and `confirm` gate |
+| `acumatica_create_or_update_customer` | Create or update a Customer via PUT-as-upsert, after the user approves the exact change (preview only if the client cannot ask) |
 
 > **Tip:** Use `acumatica_describe_entity` first to discover available fields, then `acumatica_list_entities` to search/filter. For Generic Inquiries, use `acumatica_list_generic_inquiries` to find GI names and `acumatica_describe_inquiry` to see available fields. See [docs/example-prompts.md](docs/example-prompts.md) for usage patterns.
 
