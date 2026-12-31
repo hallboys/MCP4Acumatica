@@ -114,7 +114,7 @@ export const CONFIG_KEYS: readonly ConfigKeyDef[] = [
     envVar: "ACUMATICA_MAX_CONCURRENT",
     label: "Max Concurrent Requests Per User",
     description:
-      "Simultaneous in-flight Acumatica calls allowed per user (default: 3). Counted per Worker isolate, so a user with sessions on several isolates can exceed this in aggregate. Raising it increases parallel load on the Acumatica instance.",
+      "Simultaneous in-flight Acumatica calls allowed per user (default: 3), across all of the user's chats. Raising it increases parallel load on the Acumatica instance.",
     defaultValue: "3",
     validate: validatePositiveInt(20),
   },
@@ -123,7 +123,7 @@ export const CONFIG_KEYS: readonly ConfigKeyDef[] = [
     envVar: "ACUMATICA_MAX_PER_MINUTE",
     label: "Max Requests Per Minute Per User",
     description:
-      "Acumatica calls allowed per user per calendar minute (default: 40). Counted in KV, so it survives reconnects. Note this counts HTTP calls to Acumatica, not tool invocations — one tool call can make several.",
+      "Acumatica calls allowed per user per calendar minute (default: 40). It survives reconnects. Note this counts HTTP calls to Acumatica, not tool invocations — one tool call can make several.",
     defaultValue: "40",
     validate: validatePositiveInt(1_000),
   },
@@ -132,9 +132,9 @@ export const CONFIG_KEYS: readonly ConfigKeyDef[] = [
     envVar: "ACUMATICA_RATE_LIMIT_QUEUE_WAIT_MS",
     label: "Concurrency Queue Wait (ms)",
     description:
-      "How long a request waits for a busy concurrency slot before being rejected (default: 2000). A model firing several tool calls at once is normal, and most Acumatica round-trips finish well under a second, so a short wait turns most concurrency rejections into a brief delay. Set 0 to reject immediately.",
-    defaultValue: "2000",
-    validate: validateNonNegativeInt(10_000),
+      "How long a request waits for a busy concurrency slot before being rejected (default: 15000, max: 30000). A model firing several tool calls at once is normal, so the wait should be long enough for a whole burst to be worked off. Set 0 to reject immediately.",
+    defaultValue: "15000",
+    validate: validateNonNegativeInt(30_000),
   },
   {
     key: "writes_enabled",

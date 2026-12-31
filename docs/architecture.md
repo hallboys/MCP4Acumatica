@@ -107,11 +107,11 @@ A [Durable Object](https://developers.cloudflare.com/durable-objects/) that exte
 
 The DO binding must be named `MCP_OBJECT` (required by the `agents` SDK's `McpAgent.serve()`).
 
-A second Durable Object, **`TokenManager`** (binding `TOKEN_MANAGER`), owns each user's Acumatica token. It is keyed by `idFromName(username)`, so there is exactly one instance per user globally and all of a user's concurrent sessions share it. This serializes token refresh: IdentityServer rotates the refresh token on every use, and without a single owner two sessions could POST the same refresh token concurrently — one wins, the other gets a `4xx` and is wrongly treated as dead. Routing all refreshes through the per-user DO makes that race impossible. The DO's storage is the authoritative token copy; KV is a write-through backup.
+A second Durable Object, **`TokenManager`** (binding `TOKEN_MANAGER`), owns each user's Acumatica token. It is keyed by `idFromName(username)`, so there is exactly one instance per user globally and all of a user's concurrent sessions share it. This serializes token refresh: IdentityServer rotates the refresh token on every use, and without a single owner two sessions could POST the same refresh token concurrently — one wins, the other gets a `4xx` and is wrongly treated as dead. Routing all refreshes through the per-user DO makes that race impossible. The DO's storage is the authoritative token copy; KV is a write-through backup. The same object counts the user's Acumatica calls for the [rate limits](#rate-limiting).
 
 A third Durable Object, **`AuditLog`** (binding `AUDIT_LOG`, optional), buffers each user's audit entries, also keyed by `idFromName(username)`. A tool call hands over its entries and waits until they are in the object's own storage; an alarm then writes them to R2 in batches, about 15 seconds after the first pending entry. An entry is deleted only after its R2 write succeeded, a repeated write reuses the same file name, and a failed write is retried every 30 seconds for as long as the outage lasts. If the binding is missing, or the object fails or takes longer than 2.5 seconds, the session object buffers the entries itself. A late save can then leave two copies, which share an `entryId`; the log viewer shows them once. The logic is in `src/lib/audit-buffer.ts` and `src/lib/audit-delivery.ts`, which have no Cloudflare imports.
 
-**MCP 2026-07-28 (optional, off by default).** With `MCP_2026_ENABLED` set to `"true"`, requests that use protocol version 2026-07-28 are served by `src/mcp-2026.ts` instead of the session object. Each request gets its own server instance and no session is kept. Tools, redaction, audit and sign-in are shared with the session path. Differences: a person can approve writes, admin settings are re-read at most once a minute, the concurrency limit counts per Worker isolate, and browser requests from another website are refused. Clients using older protocol versions are unaffected. See `docs/mcp-2-plan.md`.
+**MCP 2026-07-28 (optional, off by default).** With `MCP_2026_ENABLED` set to `"true"`, requests that use protocol version 2026-07-28 are served by `src/mcp-2026.ts` instead of the session object. Each request gets its own server instance and no session is kept. Tools, redaction, audit and sign-in are shared with the session path. Differences: a person can approve writes, admin settings are re-read at most once a minute, and browser requests from another website are refused. Clients using older protocol versions are unaffected. See `docs/mcp-2-plan.md`.
 
 **Approving a write.** The model cannot approve its own writes. On the 2026-07-28 path, `runWriter()` reads the current record and returns a question instead of writing; the reply also carries a state signed with a key derived from `COOKIE_ENCRYPTION_KEY`, holding a one-time id, the tool name, a hash of the payload and a keyed hash of the question (never field values), bound to the user and valid for five minutes. The client asks the person and repeats the call with the answer and the state. Before writing, the server reads the record again and refuses if the question would now be different. It then asks `AuditLog` to mark the id as used and store the `approved` entry in one step, so simultaneous repeats write once and no write happens without a record of its approval. Clients that cannot show a form, the session path, and deployments without `AUDIT_LOG` get a preview only. The server cannot verify that the client really asked someone. Code: `src/tools/write-approval.ts` (rules, no SDK), `src/mcp-2026-approval.ts` (protocol side).
 
@@ -300,22 +300,22 @@ All tool invocations and security events are logged as structured JSON via `cons
 
 ### Rate Limiting
 
-Multiple safeguards protect the Acumatica instance. All are runtime-configurable from the admin console (`/docs/admin/settings`) — no redeploy needed; changes apply when the next Durable Object instance starts.
+Multiple safeguards protect the Acumatica instance. All are runtime-configurable from the admin console (`/docs/admin/settings`) — no redeploy needed; changes apply when the next session object starts, or within a minute on protocol 2026-07-28.
 
 | Limit | Default | Scope | Setting |
 |-------|---------|-------|---------|
-| Concurrent requests | 3 | Per user, per isolate | Max Concurrent Requests Per User |
-| Requests per minute | 40 | Per user (KV-backed) | Max Requests Per Minute Per User |
-| Concurrency queue wait | 2000 ms | Per request | Concurrency Queue Wait (ms) |
+| Concurrent requests | 3 | Per user | Max Concurrent Requests Per User |
+| Requests per minute | 40 | Per user | Max Requests Per Minute Per User |
+| Concurrency queue wait | 15000 ms | Per request | Concurrency Queue Wait (ms) |
 | Max records per query (`$top`) | 1000 | Per request | Max Records Per Query |
 
 The unit counted is an **HTTP call to Acumatica**, not a tool invocation — one tool call can make several (e.g. a retry after a 401, or a `$metadata` fetch).
 
-**Concurrency is per-isolate.** The slot map lives in isolate memory, so a user with sessions on several isolates can exceed the cap in aggregate. The per-minute bucket is in KV and therefore survives isolate/DO recycling — a client can't reset it by reconnecting.
+**Counted in one place.** Both limits are counted in the user's `TokenManager` Durable Object, so they hold across all of the user's chats, sessions and stateless requests. Both counts are kept in the object's storage, so neither a reconnect nor a restart of the object resets them. If the object fails or does not answer, the call goes ahead and a `rate_limiter_failed` line is logged.
 
-**Bounded wait instead of instant rejection.** A model firing several tool calls at once is the normal case, not abuse, and a typical Acumatica round-trip finishes well under a second. So a request that finds every slot busy waits up to `queueWaitMs` (default 2 s, polled every 50 ms) for one to free before being rejected. Set the wait to `0` to restore the pre-0.41.0 reject-immediately behavior.
+**Bounded wait instead of instant rejection.** A model firing several tool calls at once is the normal case, not abuse. A request that finds every slot busy queues, in order of arrival, for up to `queueWaitMs` (default 15 s) before being rejected. Set the wait to `0` to reject immediately.
 
-**Ordering guarantee.** A slot is claimed *before* the per-minute bucket is read, so a request turned away on concurrency never spends a per-minute token. A call that reaches Acumatica and then fails (a 500, a network error) *does* spend its token — throttling retry storms is exactly what the cap is for.
+**Ordering guarantee.** A request turned away on concurrency never spends a per-minute token, and one whose minute is used up is told at once instead of queuing. A call that reaches Acumatica and then fails (a 500, a network error) *does* spend its token — throttling retry storms is exactly what the cap is for. An approved write and the check of the record just before it share one slot and count as one call, so the write never queues after the check.
 
 #### What the model sees when a limit is hit
 
@@ -332,7 +332,7 @@ Rather than a bare error string — which a model tends to answer by retrying in
 }
 ```
 
-`retryAfterSeconds` is exact for the per-minute limit: bucket keys are per calendar minute, so the wait is the time to the next minute boundary and never exceeds 60 s.
+`retryAfterSeconds` is exact for the per-minute limit: calls are counted per calendar minute, so the wait is the time to the next minute boundary and never exceeds 60 s.
 
 Every rejection is also logged as its own `rate_limit_hit` event (username, tool, which cap, its configured value, `retryAfterSeconds`, and `waitedMs` for concurrency) and persisted to R2, so throttling is visible in the admin log viewer separately from genuine Acumatica failures — which is the data you need to tell "the caps are too tight" from "one client is looping."
 
@@ -414,7 +414,7 @@ Consequences:
 
 ### Throughput vs. the per-user rate limiter
 
-The per-user rate limiter (see **Rate Limiting** above) caps each user at **3 concurrent / 40-per-minute by default** — it is *not* aware of the instance-wide ceiling, and raising the caps from the admin console raises the aggregate load correspondingly. Several simultaneously-active users aggregate past a small-tier throttle (e.g. 6 concurrent / 50-per-minute); Acumatica then queues and delays (rarely declines), which surfaces to the model as the `429` "rate limit exceeded" friendly error. If `429`s show up in `do-logs`, the gap to close is an instance-wide shared counter (mirroring the existing per-minute KV bucket) so the server backs off *before* Acumatica starts queuing — deferred until the logs show it's needed, since coordinating it across isolates adds complexity.
+The per-user rate limiter (see **Rate Limiting** above) caps each user at **3 concurrent / 40-per-minute by default** — it is *not* aware of the instance-wide ceiling, and raising the caps from the admin console raises the aggregate load correspondingly. Several simultaneously-active users aggregate past a small-tier throttle (e.g. 6 concurrent / 50-per-minute); Acumatica then queues and delays (rarely declines), which surfaces to the model as the `429` "rate limit exceeded" friendly error. If `429`s show up in `do-logs`, the gap to close is an instance-wide shared counter so the server backs off *before* Acumatica starts queuing — deferred until the logs show it's needed, since coordinating it across isolates adds complexity.
 
 ---
 

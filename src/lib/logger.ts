@@ -166,7 +166,8 @@ export interface MutationEntry {
   /** Links the entries of one approval. */
   approvalId?: string;
   /**
-   * rejected: why. failed: `not_sent` (also: refused
+   * rejected: why (`record_not_read` also when the rate limit refused the call).
+   * failed: `not_sent` (also: refused
    * with 401 because the login had ended), `refused` by Acumatica, or `unknown`
    * (the record may have been saved, e.g. when the connection broke).
    * written: `not_confirmed: <fields>` if the reply did not show those values.

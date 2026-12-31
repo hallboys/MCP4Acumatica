@@ -1,6 +1,6 @@
 # MCP4Acumatica -- Tool Reference
 
-Complete specification for all 51 tools available in the MCP4Acumatica (v0.62.1).
+Complete specification for all 51 tools available in the MCP4Acumatica (v0.62.2).
 
 > **Tool annotations (0.53.0).** Every tool carries MCP annotations and a human-readable `title`.
 > All tools are `readOnlyHint: true` except the write tools (`readOnlyHint: false`,
@@ -165,7 +165,7 @@ Write tools mutate Acumatica data. They are **disabled by default** and must be 
 
 Asking needs all of these: a client that supports MCP protocol 2026-07-28 and can show forms ("elicitation"), `MCP_2026_ENABLED` set to `"true"` on the server, and the `AUDIT_LOG` binding. **Otherwise the tool returns a preview and never writes.** The server relies on the client to really ask the person; it cannot check that itself.
 
-Every step is logged to the audit trail as a `write_mutation` entry with the redacted payload and an `outcome`: `preview`, `asked`, `approved`, `declined`, `rejected` (the approval was altered, expired or already used, or the record changed), `written` or `failed`. `reason` gives the detail: a `failed` write was `not_sent` (nothing was processed), `refused` by Acumatica, or `unknown`, which means the record may have been saved. The steps of one write share an `approvalId`. The log appears in the admin console under `/docs/admin`.
+Every step is logged to the audit trail as a `write_mutation` entry with the redacted payload and an `outcome`: `preview`, `asked`, `approved`, `declined`, `rejected` (the approval was altered, expired or already used, the record changed, or it could not be read again), `written` or `failed`. `reason` gives the detail: a `failed` write was `not_sent` (nothing was processed), `refused` by Acumatica, or `unknown`, which means the record may have been saved. The steps of one write share an `approvalId`. The log appears in the admin console under `/docs/admin`.
 
 ### `acumatica_create_or_update_customer`
 

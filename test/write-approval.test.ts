@@ -8,6 +8,7 @@ import "./helpers/resolve-ts.ts";
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createRequestStateCodec } from "@modelcontextprotocol/server";
+import { callCounter } from "./helpers/call-counter.ts";
 import { AuditBuffer, type AuditStorage } from "../src/lib/audit-buffer.ts";
 
 const { handleMcp2026 } = await import("../src/mcp-2026.ts");
@@ -51,11 +52,14 @@ function setup(options: { vars?: Json } = {}) {
   const http: { method: string; path: string; body?: Json; auth: string | null }[] = [];
   const state = {
     settleFails: false, settleReplyLost: false, kvFails: false,
+    /** No token once this many requests were sent. */
+    tokenFailsAfter: Infinity,
     /** The body of a 500 answer to every GET. */
     getFails: undefined as Json | undefined,
     /** Replaces the fake's answer to a PUT. */
     put: undefined as (() => Response) | undefined,
   };
+  const calls = callCounter();
   const env: Json = {
     MCP_2026_ENABLED: "true",
     ACUMATICA_URL: "https://erp.example", ACUMATICA_TENANT: "Co", ACUMATICA_ENDPOINT_VERSION: "1",
@@ -67,7 +71,8 @@ function setup(options: { vars?: Json } = {}) {
     },
     TOKEN_MANAGER: {
       idFromName: (name: string) => name,
-      get: (user: string) => ({ getAccessToken: async (_: string, rejected?: string) =>
+      get: (user: string) => ({ ...calls(user), getAccessToken: async (_: string, rejected?: string) =>
+        http.length >= state.tokenFailsAfter ? { status: "transient", message: "busy" } :
         rejected ? { status: "reauth", message: "sign in again" } : { status: "ok", accessToken: user } }),
     },
     AUDIT_LOG: {
@@ -135,6 +140,9 @@ function setup(options: { vars?: Json } = {}) {
       : Response.json({ message: "An error has occurred.", exceptionMessage: "No entity satisfies the condition." }, { status: 500 });
   };
 
+  // Calls can overlap, so the fake stays until the last one is done.
+  let running = 0;
+  let fake: { mock: { restore(): void } };
   async function call(args: Json, extra: Json = {}, { user = "jane", caps = { elicitation: { form: {} } } as Json, name = WRITER } = {}) {
     const request = new Request("https://mcp.example/mcp", {
       method: "POST",
@@ -156,13 +164,13 @@ function setup(options: { vars?: Json } = {}) {
     });
     const background: Promise<unknown>[] = [];
     const ctx = { props: { acumaticaUsername: user }, waitUntil: (work: Promise<unknown>) => { background.push(work); } };
-    const fake = mock.method(globalThis, "fetch", acumatica);
+    if (running++ === 0) fake = mock.method(globalThis, "fetch", acumatica);
     try {
       const text = await (await handleMcp2026(request, env as never, ctx as never)).text();
       await Promise.all(background);
       return JSON.parse(text.split("\n").filter((l) => l.startsWith("data:")).at(-1)?.slice(5) ?? text) as Json;
     } finally {
-      fake.mock.restore();
+      if (--running === 0) fake.mock.restore();
     }
   }
   /** Ask, and return what a client would send back with the person's answer. */
@@ -651,12 +659,33 @@ test("a write with an unclear result says the record may have been saved", async
 });
 
 test("a write that never left the server is logged as not sent", async () => {
-  // The limit allows the two reads, not the write.
-  const t = setup({ vars: { ACUMATICA_MAX_PER_MINUTE: "2" } });
+  const t = setup();
+  const q = await t.ask();
+  t.state.tokenFailsAfter = t.http.length + 1; // the second look at the record still works
+  assert.match(text(await t.call({ payload: PAYLOAD }, q.answer(YES))), /^Error/);
+  assert.equal(t.writes(), 0);
+  assert.deepEqual([t.last().outcome, t.last().reason, t.last().dryRun], ["failed", "not_sent", true]);
+});
+
+test("the last look at the record and the write share one slot, so the write never queues after the check", async () => {
+  // One slot, and two calls a minute: the question, then the check with the write.
+  const t = setup({ vars: { ACUMATICA_MAX_PER_MINUTE: "2", ACUMATICA_MAX_CONCURRENT: "1", ACUMATICA_RATE_LIMIT_QUEUE_WAIT_MS: "0" } });
+  const q = await t.ask();
+  assert.equal(JSON.parse(text(await t.call({ payload: PAYLOAD }, q.answer(YES)))).recordKey, "C1");
+  assert.equal(t.writes(), 1);
+  assert.match(text(await t.call({ payload: PAYLOAD })), /rate_limited/, "both calls were counted");
+});
+
+test("a write refused by the rate limit does not use up the approval", async () => {
+  const t = setup({ vars: { ACUMATICA_MAX_PER_MINUTE: "1" } });
   const q = await t.ask();
   assert.match(text(await t.call({ payload: PAYLOAD }, q.answer(YES))), /rate_limited/);
   assert.equal(t.writes(), 0);
-  assert.deepEqual([t.last().outcome, t.last().reason, t.last().dryRun], ["failed", "not_sent", true]);
+  assert.deepEqual([t.last().outcome, t.last().reason], ["rejected", "record_not_read"]);
+  t.env.ACUMATICA_MAX_PER_MINUTE = "1000";
+  t.env.TOKEN_STORE = { ...t.env.TOKEN_STORE }; // the settings cache belongs to this object
+  await t.call({ payload: PAYLOAD }, q.answer(YES));
+  assert.equal(t.writes(), 1);
 });
 
 test("if the second look at the record fails, the approval can still be used", async () => {

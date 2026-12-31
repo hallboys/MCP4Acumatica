@@ -5,6 +5,17 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.62.2] - 2026-12-31
+Supported MCP protocol versions: 2025-11-25 and earlier by default. 2026-07-28 is optional and off by default.
+
+### Fixed
+- **The per-user rate limits now hold across everything a user does.** Both limits are counted in the user's `TokenManager` object instead of in each server copy and in KV. Before, a user with several chats could exceed the limit of 3 simultaneous calls, on protocol 2026-07-28 it did not hold even within one chat, and a burst of calls could count as one toward the limit of 40 per minute.
+
+### Changed
+- **A call waits up to 15 seconds for a free slot (was 2), in order of arrival.** A normal burst of small calls is now worked off instead of partly refused. A value saved in the admin console still applies; it may now be up to 30000 ms. A call that cannot run in the current minute is told so at once.
+- An approved write takes its slot before the last check of the record, so it cannot be delayed or refused by the rate limit after that check. A refusal no longer uses up the approval.
+- Self-hosting: `AppEnv` has a new optional `callLimiter`. Without it, calls are counted per process, including the per-minute limit, which used to be in the key-value store.
+
 ## [0.62.1] - 2026-12-30
 Supported MCP protocol versions: 2025-11-25 and earlier by default. 2026-07-28 is optional and off by default.
 

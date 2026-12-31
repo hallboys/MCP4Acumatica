@@ -1119,6 +1119,9 @@ export interface AppEnv {
   // Serializes per-user Acumatica token refresh so concurrent sessions can't
   // race on IdentityServer's rotate-on-use refresh tokens (CF: per-user DO).
   tokenProvider: import("../lib/token-provider").ITokenProvider;
+  // Counts each user's Acumatica calls for the rate limits (CF: the same
+  // per-user DO). Optional: when absent, calls are counted per process.
+  callLimiter?: import("../lib/rate-limiter").ICallLimiter;
   // Read-only store for the schema-knowledge indexes (CF: R2). Optional — when
   // absent (no index uploaded / self-host without a blob store), the
   // schema-knowledge tools degrade to a "build the index" hint. (CF: R2)

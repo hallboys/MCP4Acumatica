@@ -7,6 +7,7 @@ import type { RateLimitConfig } from "../lib/rate-limiter";
 import { pickAcumaticaTargetEnv } from "../lib/acumatica-target";
 import { CloudflareKVStore } from "./cloudflare-kv-store";
 import { CloudflareR2BlobStore } from "./cloudflare-r2-blob-store";
+import { DOCallLimiter } from "./do-call-limiter";
 import { DOTokenProvider } from "./do-token-provider";
 
 /**
@@ -46,6 +47,7 @@ export async function buildAppEnv(env: Env, rateLimits?: RateLimitConfig): Promi
     rateLimits: rateLimits ?? (await resolveRateLimits(store, env)),
     store,
     tokenProvider: new DOTokenProvider(env.TOKEN_MANAGER),
+    callLimiter: new DOCallLimiter(env.TOKEN_MANAGER),
     indexStore: env.INDEX_STORE ? new CloudflareR2BlobStore(env.INDEX_STORE) : undefined,
   };
 }
