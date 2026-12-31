@@ -141,9 +141,11 @@ export async function refreshAcumaticaToken(
  */
 export async function getAcumaticaTokenForUser(
   env: AppEnv,
-  acumaticaUsername: string
+  acumaticaUsername: string,
+  /** A token Acumatica just refused with 401 (see `ITokenProvider`). */
+  rejectedToken?: string
 ): Promise<string> {
-  const result = await env.tokenProvider.getAccessToken(acumaticaUsername);
+  const result = await env.tokenProvider.getAccessToken(acumaticaUsername, rejectedToken);
   switch (result.status) {
     case "ok":
       return result.accessToken;

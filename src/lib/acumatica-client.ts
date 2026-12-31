@@ -129,14 +129,7 @@ export class AcumaticaClient {
       const start = Date.now();
       const url = this.buildUrl(path, query);
 
-      let token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-      let response = await this.doFetch(url, token);
-
-      // Retry once on 401 (token may have just expired)
-      if (response.status === 401) {
-        token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-        response = await this.doFetch(url, token);
-      }
+      const response = await this.withToken((token) => this.doFetch(url, token));
 
       const durationMs = Date.now() - start;
       const endpoint = `GET ${path}`;
@@ -189,13 +182,7 @@ export class AcumaticaClient {
       const separator = path ? "/" : "";
       const url = buildQueryUrl(`${odataBase}${separator}${path}`, query);
 
-      let token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-      let response = await this.doFetch(url, token);
-
-      if (response.status === 401) {
-        token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-        response = await this.doFetch(url, token);
-      }
+      const response = await this.withToken((token) => this.doFetch(url, token));
 
       const durationMs = Date.now() - start;
       const endpoint = `GET odata/gi${separator}${path}`;
@@ -238,13 +225,7 @@ export class AcumaticaClient {
       const start = Date.now();
       const url = `${this.env.ACUMATICA_URL}/t/${this.env.ACUMATICA_TENANT}/api/odata/gi/$metadata`;
 
-      let token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-      let response = await this.doFetch(url, token);
-
-      if (response.status === 401) {
-        token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-        response = await this.doFetch(url, token);
-      }
+      const response = await this.withToken((token) => this.doFetch(url, token));
 
       const durationMs = Date.now() - start;
       logHttpCall({
@@ -296,15 +277,9 @@ export class AcumaticaClient {
       const start = Date.now();
       const url = this.buildUrl(path, query);
 
-      let token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-      let response = await this.doWrite(toolName, url, token, "PUT", requestBody);
-
-      // Retry once on 401 (token may have just expired). Safe even for keyless
-      // create: a 401 is an auth rejection before any write, so no double-create.
-      if (response.status === 401) {
-        token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
-        response = await this.doWrite(toolName, url, token, "PUT", requestBody);
-      }
+      const response = await this.withToken((token) =>
+        this.doWrite(toolName, url, token, "PUT", requestBody)
+      );
 
       const durationMs = Date.now() - start;
       const endpoint = `PUT ${path}`;
@@ -341,6 +316,25 @@ export class AcumaticaClient {
       }
       return parsed.data;
     });
+  }
+
+  /**
+   * Send a request with the user's token. If Acumatica answers 401, have the
+   * token refreshed and send once more; a login that cannot be refreshed throws
+   * `ReauthRequiredError`, so the user is asked to sign in again. Resending is
+   * safe for writes too, because a 401 is refused before anything is processed.
+   */
+  private async withToken(send: (token: string) => Promise<Response>): Promise<Response> {
+    const token = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername);
+    const response = await send(token);
+    if (response.status !== 401) return response;
+    const fresh = await getAcumaticaTokenForUser(this.env, this.acumaticaUsername, token).catch(async (error) => {
+      await response.body?.cancel();
+      throw error;
+    });
+    if (fresh === token) return response;
+    await response.body?.cancel();
+    return send(fresh);
   }
 
   private buildUrl(path: string, query: Record<string, string>): string {

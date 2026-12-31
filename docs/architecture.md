@@ -201,7 +201,7 @@ MCP Client (Claude)                Worker                      Acumatica
 
 - **Single login.** Users authenticate once with Acumatica (or their configured SSO).
 - **No stored passwords.** Only OAuth tokens are stored.
-- **Token refresh.** When an access token expires, the server uses the refresh token to get a new one automatically. If the refresh token itself is dead (expired/rotated/revoked), the server revokes the MCP grant so the client transparently re-authenticates rather than failing permanently.
+- **Token refresh.** When an access token expires, the server uses the refresh token to get a new one automatically. If the refresh token itself is dead (expired/rotated/revoked), the server revokes the MCP grant so the client transparently re-authenticates rather than failing permanently. The same happens when Acumatica rejects a token before its expiry (HTTP 401, e.g. after access was revoked): the server refreshes it once, at most every 30 minutes per user, and repeats the call.
 - **API-user seats.** Each active user consumes one Acumatica API-user seat (via the plain `api` scope), auto-released ~1 hour after their last token issuance. See [Acumatica Session & License Model](#acumatica-session--license-model) for how this interacts with the instance's license limits.
 - **Acumatica is the sole identity provider.** No separate identity layer.
 - **Access gate before access.** After login, a canary GI check verifies the user may use MCP (see Access Control below).

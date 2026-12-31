@@ -18,16 +18,18 @@ const METADATA = `<edmx:Edmx Version="4.0"><edmx:DataServices><Schema Namespace=
 async function withRegistry(run: (t: {
   names: (user: string) => Promise<string[] | null>;
   kv: Map<string, string>;
-  feed: { gi: string; requests: number };
+  feed: { gi: string; requests: number; metadata: string; diesAt: string };
+  env: Record<string, unknown>;
 }) => Promise<void>) {
   mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
   resetGiRegistryMemo();
   const kv = new Map<string, string>();
-  const feed = { gi: "One", requests: 0 };
+  const feed = { gi: "One", requests: 0, metadata: METADATA, diesAt: "" };
   const fake = mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
-    if (path.includes("$metadata")) return new Response(METADATA);
+    if (path.includes("$metadata")) return new Response(feed.metadata);
     feed.requests++;
+    if (feed.diesAt && String(input).includes(feed.diesAt)) return new Response("", { status: 401 });
     if (new Headers(init?.headers).get("authorization") !== "Bearer admin") return new Response("{}", { status: 403 });
     return Response.json({ value: path.endsWith("/MCPGIs") ? [{ Name: feed.gi, DesignID: "1" }] : [] });
   });
@@ -38,11 +40,14 @@ async function withRegistry(run: (t: {
       get: async (key: string) => kv.get(key) ?? null,
       put: async (key: string, value: string) => { kv.set(key, value); },
     },
-    tokenProvider: { getAccessToken: async (user: string) => ({ status: "ok", accessToken: user }) },
+    tokenProvider: {
+      getAccessToken: async (user: string, rejected?: string) =>
+        rejected ? { status: "reauth", message: "sign in again" } : { status: "ok", accessToken: user },
+    },
   };
   try {
     await run({
-      kv, feed,
+      kv, feed, env,
       names: async (user) => (await getGiRegistry(env as never, user))?.gis.map((g) => g.giName) ?? null,
     });
   } finally {
@@ -85,3 +90,23 @@ test("a stale registry stays in force when it cannot be rebuilt", () =>
     mock.timers.tick(2 * 3600_000);
     assert.deepEqual(await names("clerk"), ["One"]);
   }));
+
+test("a login that dies late in the build asks for a new sign-in", async () => {
+  const parameterized = METADATA.replace(
+    '<EntityContainer Name="Default"/>',
+    `<Function Name="One"><Parameter Name="P" Type="Edm.String"/><ReturnType Type="Edm.String"/></Function>
+<EntityContainer Name="Default"><FunctionImport Name="One_WithParameters" Function="PX.Data.One"/></EntityContainer>`
+  );
+  for (const diesAt of ["MCPGIParams", "skip="]) {
+    await withRegistry(async ({ names, feed, env }) => {
+      feed.metadata = parameterized;
+      if (diesAt === "skip=") env.ACUMATICA_MAX_RECORDS = "1"; // so the feed has a second page
+      feed.diesAt = diesAt;
+      await assert.rejects(names("admin"), { name: "ReauthRequiredError" }, diesAt);
+      // Not remembered as a failed build: after the sign-in it works at once.
+      feed.diesAt = "";
+      delete env.ACUMATICA_MAX_RECORDS;
+      assert.deepEqual(await names("admin"), ["One"]);
+    });
+  }
+});

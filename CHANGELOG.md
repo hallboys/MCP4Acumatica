@@ -5,6 +5,13 @@ All notable changes to MCP4Acumatica are documented here. The format is based on
 semantic-ish versioning. Release tags use the form `25R2-<version>` (the `25R2`
 prefix tracks the targeted Acumatica release, 2025 R2).
 
+## [0.62.1] - 2026-12-30
+Supported MCP protocol versions: 2025-11-25 and earlier by default. 2026-07-28 is optional and off by default.
+
+### Fixed
+- **A login that Acumatica ends early no longer keeps failing until its token expires.** When Acumatica rejects a token that should still be valid (for example after someone revoked the app's access), the server now refreshes it at once and repeats the call. If the refresh is refused too, the user is asked to sign in again. Before, every call failed with "Authentication failed" for up to an hour. A sign-in that finishes while an old login is being refreshed is no longer lost, and a failed backup copy to KV no longer fails the call. Such an early refresh happens at most once in 30 minutes per user, because each one opens an Acumatica session.
+- **Generic Inquiry tools now ask for a new sign-in when the login is dead.** `acumatica_run_inquiry` and `acumatica_describe_inquiry` could report that the inquiry's details were unavailable instead, also when a login had simply expired.
+
 ## [0.62.0] - 2026-12-30
 **Breaking if you use write tools:** nothing is saved without a person's approval, which needs `MCP_2026_ENABLED`. While that is off, write tools only show a preview.
 
